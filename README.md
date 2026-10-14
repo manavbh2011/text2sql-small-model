@@ -1,0 +1,108 @@
+# Small-Model Text-to-SQL
+
+Starter code for a research project on whether supervised fine-tuning (SFT) can improve a small language model's Text-to-SQL performance while keeping inference inexpensive.
+
+## Initial dataset choice
+
+**Spider** is the recommended first benchmark: 7,000 training questions and 1,034 validation questions across multiple databases, with queries ranging from relatively simple to complex. It is a stronger fit than WikiSQL for studying SQL complexity and schema generalization. Dataset: [Hugging Face `xlangai/spider`](https://huggingface.co/datasets/xlangai/spider); official project and evaluator: [taoyds/spider](https://github.com/taoyds/spider).
+
+The Hugging Face dataset provides question, target query, and database ID. To include database schema in each model input, download the schemas from the Spider repository's `evaluation_examples/examples` directory:
+
+```bash
+mkdir -p data/raw
+curl -fL https://raw.githubusercontent.com/taoyds/spider/master/evaluation_examples/examples/tables.json \
+  -o data/raw/tables.json
+python -c "import json; p='data/raw/tables.json'; print(f'{len(json.load(open(p)))} schemas loaded')"
+```
+
+The code loads the question/SQL dataset directly from Hugging Face. SQLite databases are separate from that dataset; extract the official Spider archive's `database/` directory to use execution scoring.
+
+## Setup
+
+Python 3.10 or 3.11 is recommended.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate       # macOS/Linux
+# .venv\Scripts\activate        # Windows
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+PyTorch installation can vary by platform. If `pip install -r requirements.txt` installs an unsuitable PyTorch build, install the appropriate build from [pytorch.org](https://pytorch.org/get-started/locally/) first.
+
+## Quick start
+
+1. Inspect a few examples and check schema coverage:
+
+```bash
+python -m src.inspect_data --n 5
+```
+
+2. Fine-tune on all 7,000 training examples for three epochs:
+
+```bash
+python -m src.train --model google-t5/t5-small
+```
+
+For a quick pipeline smoke test, use a subset instead:
+
+```bash
+python -m src.train --model google-t5/t5-small --max-train 1000 --epochs 1
+```
+
+3. Compare the base and fine-tuned models on the same complete validation split:
+
+```bash
+python -m src.evaluate --model google-t5/t5-small --split validation --limit 0 \
+  --output results/baseline_full.json
+python -m src.evaluate --model outputs/t5-small-spider-instruct --split validation --limit 0 \
+  --output results/finetuned_full.json
+```
+
+If the Spider SQLite databases are available under `data/raw/spider/database`, enable execution scoring for each model by adding `--database-dir data/raw/spider/database` to both evaluation commands. Spider's standard layout is `database/<db_id>/<db_id>.sqlite`. The evaluator opens databases read-only, restricts SQL to read operations, and applies a per-query timeout. Without this option, execution metrics are reported as unavailable.
+
+## Dataset / prompt format
+
+Input: an explicit text-to-SQL instruction, followed by the English question, database ID, schema, and an SQL output marker.
+
+Target: the reference SQL query.
+
+Schema names are extracted from `tables.json`. If `tables.json` is absent, the scripts warn and fall back to a question-only prompt; this is useful for smoke tests but is not the intended experiment.
+
+## Current evaluation metrics
+
+- **Exact match**: normalized predicted SQL equals normalized reference SQL. This is strict and does not treat semantically equivalent SQL as equal.
+- **SQL parse validity**: whether `sqlparse` recognizes a non-empty statement. This is a lightweight sanity check, not a full SQL grammar validator.
+- **Execution accuracy** (when `--database-dir` is set): whether the prediction and reference return matching SQLite results, with result order respected if either query uses `ORDER BY`. This is a lightweight execution metric, not Spider's official test-suite accuracy.
+- **Latency**: average generation time per example.
+
+Exact match and parse validity are not substitutes for execution accuracy. Before making research claims, evaluate using Spider's official test-suite evaluator with its databases and schema files.
+
+## Experimental discipline
+
+- Use validation for development; reserve a final held-out test set if you later add one.
+- Record the model, dataset revision, random seed, training subset, and hyperparameters for each run.
+- Compare the fine-tuned checkpoint to the same model before fine-tuning and to a larger prompted model where API/model access permits.
+- Avoid using the validation split to tune repeatedly and then reporting it as an unbiased test score.
+
+## Folder structure
+
+```text
+text2sql-small-model/
+├── configs/
+│   └── baseline.json
+├── data/
+│   └── raw/                  # tables.json goes here; dataset fetched by HF Datasets
+├── outputs/                  # checkpoints (gitignored)
+├── results/                  # evaluation JSON (gitignored)
+├── src/
+│   ├── __init__.py
+│   ├── data.py
+│   ├── inspect_data.py
+│   ├── train.py
+│   └── evaluate.py
+├── .gitignore
+├── requirements.txt
+└── README.md
+```

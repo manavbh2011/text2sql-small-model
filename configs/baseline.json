@@ -1,0 +1,11 @@
+{
+  "model": "google-t5/t5-small",
+  "dataset": "xlangai/spider",
+  "max_input_length": 512,
+  "max_target_length": 256,
+  "learning_rate": 0.0003,
+  "train_batch_size": 4,
+  "eval_batch_size": 4,
+  "epochs": 3,
+  "seed": 42
+}

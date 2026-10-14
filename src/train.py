@@ -1,0 +1,100 @@
+"""Supervised fine-tuning starter using Hugging Face Trainer and T5."""
+from __future__ import annotations
+
+import argparse
+import os
+import random
+import numpy as np
+import torch
+from datasets import Dataset
+from transformers import (
+    AutoTokenizer, AutoModelForSeq2SeqLM, DataCollatorForSeq2Seq,
+    Trainer, TrainingArguments, set_seed,
+)
+from src.data import load_schema_map, load_spider, row_to_pair
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="google-t5/t5-small")
+    parser.add_argument("--output-dir", default="outputs/t5-small-spider-instruct")
+    parser.add_argument("--max-train", type=int, default=None)
+    parser.add_argument("--max-eval", type=int, default=None)
+    parser.add_argument("--epochs", type=float, default=3)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-input-length", type=int, default=512)
+    parser.add_argument("--max-target-length", type=int, default=256)
+    args = parser.parse_args()
+
+    set_seed(args.seed)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    os.makedirs(args.output_dir, exist_ok=True)
+
+    raw = load_spider()
+    schema_map = load_schema_map()
+    train_rows = raw["train"].shuffle(seed=args.seed)
+    val_rows = raw["validation"]
+    if args.max_train is not None:
+        train_rows = train_rows.select(range(min(args.max_train, len(train_rows))))
+    if args.max_eval is not None:
+        val_rows = val_rows.select(range(min(args.max_eval, len(val_rows))))
+    if len(train_rows) == 0:
+        parser.error("training set is empty")
+    if len(val_rows) == 0:
+        parser.error("evaluation set is empty")
+    print(f"Training examples: {len(train_rows)}; evaluation examples: {len(val_rows)}")
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    model = AutoModelForSeq2SeqLM.from_pretrained(args.model)
+
+    def tokenize_rows(rows):
+        inputs, targets = [], []
+        for row in rows:
+            source, target = row_to_pair(row, schema_map)
+            inputs.append(source)
+            targets.append(target)
+        encoded = tokenizer(inputs, max_length=args.max_input_length,
+                            truncation=True)
+        labels = tokenizer(text_target=targets, max_length=args.max_target_length,
+                           truncation=True)
+        encoded["labels"] = labels["input_ids"]
+        return Dataset.from_dict(encoded)
+
+    train_ds = tokenize_rows(train_rows)
+    eval_ds = tokenize_rows(val_rows)
+    collator = DataCollatorForSeq2Seq(tokenizer=tokenizer, model=model)
+
+    training_args = TrainingArguments(
+        output_dir=args.output_dir,
+        learning_rate=args.learning_rate,
+        per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=args.batch_size,
+        num_train_epochs=args.epochs,
+        weight_decay=0.01,
+        logging_steps=25,
+        save_strategy="epoch",
+        eval_strategy="epoch",
+        save_total_limit=2,
+        fp16=torch.cuda.is_available(),
+        report_to="none",
+        seed=args.seed,
+    )
+    trainer = Trainer(
+        model=model,
+        args=training_args,
+        train_dataset=train_ds,
+        eval_dataset=eval_ds,
+        data_collator=collator,
+        processing_class=tokenizer,
+    )
+    trainer.train()
+    trainer.save_model(args.output_dir)
+    tokenizer.save_pretrained(args.output_dir)
+    print(f"Saved model to {args.output_dir}")
+
+
+if __name__ == "__main__":
+    main()
