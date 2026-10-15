@@ -120,7 +120,7 @@ def main():
                 prediction_rows is not None
                 and reference_rows is not None
                 and results_match(
-                    prediction_rows, reference_rows, prediction, reference
+                    prediction_rows, reference_rows, reference
                 )
             )
             execution_matches.append(execution_match)

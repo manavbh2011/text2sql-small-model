@@ -60,7 +60,15 @@ python -m src.evaluate --model outputs/t5-small-spider-instruct --split validati
   --output results/finetuned_full.json
 ```
 
-If the Spider SQLite databases are available under `data/raw/spider/database`, enable execution scoring for each model by adding `--database-dir data/raw/spider/database` to both evaluation commands. Spider's standard layout is `database/<db_id>/<db_id>.sqlite`. The evaluator opens databases read-only, restricts SQL to read operations, and applies a per-query timeout. Without this option, execution metrics are reported as unavailable.
+Download the Spider SQLite databases once:
+
+```bash
+python -m src.download_spider_databases
+```
+
+This downloads a pinned, checksum-verified 206 MB archive of the official Spider databases from the Hugging Face `HAL-9001/spider-databases` mirror, then installs only the SQLite files under `data/raw/spider/database`. The mirror preserves Spider's CC BY-SA 4.0 license and cites the official dataset.
+
+Enable execution scoring for both models by adding `--database-dir data/raw/spider/database` to the evaluation commands. The evaluator opens databases read-only, restricts SQL to read operations, and applies a per-query timeout. Without this option, execution metrics are reported as unavailable.
 
 ## Dataset / prompt format
 
@@ -74,7 +82,7 @@ Schema names are extracted from `tables.json`. If `tables.json` is absent, the s
 
 - **Exact match**: normalized predicted SQL equals normalized reference SQL. This is strict and does not treat semantically equivalent SQL as equal.
 - **SQL parse validity**: whether `sqlparse` recognizes a non-empty statement. This is a lightweight sanity check, not a full SQL grammar validator.
-- **Execution accuracy** (when `--database-dir` is set): whether the prediction and reference return matching SQLite results, with result order respected if either query uses `ORDER BY`. This is a lightweight execution metric, not Spider's official test-suite accuracy.
+- **Execution accuracy** (when `--database-dir` is set): whether prediction and reference return matching SQLite result sets; row order matters when the reference uses `ORDER BY`. This is a lightweight execution metric, not Spider's official test-suite accuracy.
 - **Latency**: average generation time per example.
 
 Exact match and parse validity are not substitutes for execution accuracy. Before making research claims, evaluate using Spider's official test-suite evaluator with its databases and schema files.
@@ -100,6 +108,7 @@ text2sql-small-model/
 │   ├── __init__.py
 │   ├── data.py
 │   ├── inspect_data.py
+│   ├── download_spider_databases.py
 │   ├── train.py
 │   └── evaluate.py
 ├── .gitignore

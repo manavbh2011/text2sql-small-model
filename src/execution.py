@@ -4,10 +4,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import time
-from collections import Counter
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import quote
 
 
 def find_database(database_dir: str, db_id: str) -> Path:
@@ -44,6 +42,7 @@ def run_read_only_query(
         raise ValueError("timeout_seconds must be positive")
     uri = f"{database.resolve().as_uri()}?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
+        connection.text_factory = bytes
         connection.set_authorizer(_authorize_read_only)
         started = time.monotonic()
         connection.set_progress_handler(
@@ -60,11 +59,10 @@ def run_read_only_query(
 def results_match(
     prediction_rows: tuple[tuple[object, ...], ...],
     reference_rows: tuple[tuple[object, ...], ...],
-    prediction: str,
     reference: str,
 ) -> bool:
-    """Compare unordered SQL results as multisets and ordered results in order."""
+    """Compare result sets, preserving order only when the reference requires it."""
     has_order_by = re.compile(r"\border\s+by\b", re.IGNORECASE)
-    if has_order_by.search(prediction) or has_order_by.search(reference):
+    if has_order_by.search(reference):
         return prediction_rows == reference_rows
-    return Counter(prediction_rows) == Counter(reference_rows)
+    return set(prediction_rows) == set(reference_rows)

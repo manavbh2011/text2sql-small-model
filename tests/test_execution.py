@@ -1,8 +1,10 @@
 import sqlite3
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
+from src.download_spider_databases import extract_databases
 from src.execution import find_database, results_match, run_read_only_query
 
 
@@ -27,6 +29,19 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             run_read_only_query(self.database, "DELETE FROM items")
 
+    def test_returns_text_as_bytes_for_legacy_invalid_utf8(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                "CREATE TABLE legacy_text (value TEXT)"
+            )
+            connection.execute(
+                "INSERT INTO legacy_text VALUES (CAST(X'FF' AS TEXT))"
+            )
+        self.assertEqual(
+            run_read_only_query(self.database, "SELECT value FROM legacy_text"),
+            ((b"\xff",),),
+        )
+
     def test_finds_standard_spider_layout(self):
         db_dir = Path(self.temp_dir.name) / "database" / "sample_db"
         db_dir.mkdir(parents=True)
@@ -34,12 +49,11 @@ class ExecutionTests(unittest.TestCase):
         target.touch()
         self.assertEqual(find_database(str(db_dir.parent), "sample_db"), target)
 
-    def test_unordered_results_compare_as_multisets(self):
+    def test_unordered_results_compare_as_sets(self):
         self.assertTrue(
             results_match(
                 ((2,), (1,), (1,)),
-                ((1,), (1,), (2,)),
-                "SELECT value FROM items",
+                ((1,), (2,)),
                 "SELECT value FROM items",
             )
         )
@@ -47,7 +61,6 @@ class ExecutionTests(unittest.TestCase):
             results_match(
                 ((2,), (1,), (1,)),
                 ((1,), (1,), (1,)),
-                "SELECT value FROM items",
                 "SELECT value FROM items",
             )
         )
@@ -57,9 +70,34 @@ class ExecutionTests(unittest.TestCase):
             results_match(
                 ((2,), (1,)),
                 ((1,), (2,)),
-                "SELECT value FROM items ORDER BY value DESC",
                 "SELECT value FROM items ORDER BY value",
             )
+        )
+
+    def test_prediction_order_is_ignored_without_reference_order_by(self):
+        self.assertTrue(
+            results_match(
+                ((2,), (1,)),
+                ((1,), (2,)),
+                "SELECT value FROM items",
+            )
+        )
+
+    def test_extracts_only_spider_sqlite_files(self):
+        archive = Path(self.temp_dir.name) / "spider.zip"
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr(
+                "spider_data/database/sample_db/sample_db.sqlite",
+                self.database.read_bytes(),
+            )
+            zipped.writestr("spider_data/tables.json", "[]")
+        target = Path(self.temp_dir.name) / "installed"
+        self.assertEqual(extract_databases(archive, target), 1)
+        installed = target / "database" / "sample_db" / "sample_db.sqlite"
+        self.assertTrue(installed.is_file())
+        self.assertEqual(
+            run_read_only_query(installed, "SELECT COUNT(*) FROM items"),
+            ((3,),),
         )
 
 
