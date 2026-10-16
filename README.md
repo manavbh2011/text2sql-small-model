@@ -51,6 +51,54 @@ For a quick pipeline smoke test, use a subset instead:
 python -m src.train --model google-t5/t5-small --max-train 1000 --epochs 1
 ```
 
+Training saves all epoch checkpoints and restores the checkpoint with the lowest validation loss before writing the final model directory. `run_metadata.json` records the selected checkpoint and loss, training duration, device, model size, parameters, arguments, train metrics, and validation-loss history. To train on the complete shuffled training split, omit `--max-train` (or set it to `7000`); `--max-train 0` selects zero rows and is rejected. For the full-data comparison while monitoring the first 200 validation rows:
+
+```bash
+python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 3 \
+  --output-dir outputs/t5-small-spider-full-7k-e3
+```
+
+Training writes `run_metadata.json` in the output directory with the training duration, device, model size, parameters, arguments, train metrics, and validation-loss history.
+
+To resume an interrupted run, pass its latest completed checkpoint and keep the original output directory and training arguments:
+
+```bash
+python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 3 \
+  --output-dir outputs/t5-small-spider-full-7k-e3 \
+  --resume-from-checkpoint outputs/t5-small-spider-full-7k-e3/checkpoint-1750
+```
+
+Check input-length truncation before a schema experiment:
+
+```bash
+python -m src.inspect_schema --model google-t5/t5-small --max-input-length 512
+```
+
+For a controlled structured-schema experiment, keep model, data split, seed, input length, and optimization settings fixed; change only the schema format and use a new output directory:
+
+```bash
+python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 3 \
+  --schema-format structured \
+  --output-dir outputs/t5-small-spider-structured-7k-e3
+```
+
+Evaluate it using the same format:
+
+```bash
+python -m src.evaluate --model outputs/t5-small-spider-structured-7k-e3 \
+  --split validation --limit 0 --schema-format structured \
+  --database-dir data/raw/spider/database \
+  --output results/structured_7k_e3_execution.json
+```
+
+To test a lower learning rate with early stopping, retain the compact schema and use a separate output directory:
+
+```bash
+python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 5 \
+  --learning-rate 1e-4 --early-stopping-patience 1 \
+  --output-dir outputs/t5-small-spider-lr1e-4-early-stop
+```
+
 3. Compare the base and fine-tuned models on the same complete validation split:
 
 ```bash
@@ -72,7 +120,7 @@ Enable execution scoring for both models by adding `--database-dir data/raw/spid
 
 ## Dataset / prompt format
 
-Input: an explicit text-to-SQL instruction, followed by the English question, database ID, schema, and an SQL output marker.
+Input: an explicit text-to-SQL instruction, followed by the English question, database ID, schema, and an SQL output marker. The compact schema lists tables and columns; the structured format additionally marks primary keys and describes foreign-key links.
 
 Target: the reference SQL query.
 
@@ -82,8 +130,9 @@ Schema names are extracted from `tables.json`. If `tables.json` is absent, the s
 
 - **Exact match**: normalized predicted SQL equals normalized reference SQL. This is strict and does not treat semantically equivalent SQL as equal.
 - **SQL parse validity**: whether `sqlparse` recognizes a non-empty statement. This is a lightweight sanity check, not a full SQL grammar validator.
-- **Execution accuracy** (when `--database-dir` is set): whether prediction and reference return matching SQLite result sets; row order matters when the reference uses `ORDER BY`. This is a lightweight execution metric, not Spider's official test-suite accuracy.
+- **Execution accuracy** (when `--database-dir` is set): whether prediction and reference return matching SQLite result multisets; row order matters when the reference uses `ORDER BY`. It preserves duplicate rows but does not align projected columns like Spider's official evaluator, so use the official evaluator for final claims.
 - **Latency**: average generation time per example.
+- **Execution outcome counts**: matches, executable mismatches, prediction errors, and reference errors are reported separately. Their counts account for the complete evaluation denominator.
 
 Exact match and parse validity are not substitutes for execution accuracy. Before making research claims, evaluate using Spider's official test-suite evaluator with its databases and schema files.
 
@@ -108,6 +157,7 @@ text2sql-small-model/
 │   ├── __init__.py
 │   ├── data.py
 │   ├── inspect_data.py
+│   ├── inspect_schema.py
 │   ├── download_spider_databases.py
 │   ├── train.py
 │   └── evaluate.py

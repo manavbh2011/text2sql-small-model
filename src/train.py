@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import platform
 import random
+import time
 import numpy as np
 import torch
 from datasets import Dataset
 from transformers import (
     AutoTokenizer, AutoModelForSeq2SeqLM, DataCollatorForSeq2Seq,
-    Trainer, TrainingArguments, set_seed,
+    EarlyStoppingCallback, Trainer, TrainingArguments, set_seed,
 )
 from src.data import load_schema_map, load_spider, row_to_pair
 
@@ -18,11 +21,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="google-t5/t5-small")
     parser.add_argument("--output-dir", default="outputs/t5-small-spider-instruct")
+    parser.add_argument("--resume-from-checkpoint", default=None)
     parser.add_argument("--max-train", type=int, default=None)
     parser.add_argument("--max-eval", type=int, default=None)
     parser.add_argument("--epochs", type=float, default=3)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--early-stopping-patience", type=int, default=0)
+    parser.add_argument(
+        "--schema-format", choices=["compact", "structured"], default="compact"
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-input-length", type=int, default=512)
     parser.add_argument("--max-target-length", type=int, default=256)
@@ -34,7 +42,7 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
 
     raw = load_spider()
-    schema_map = load_schema_map()
+    schema_map = load_schema_map(schema_format=args.schema_format)
     train_rows = raw["train"].shuffle(seed=args.seed)
     val_rows = raw["validation"]
     if args.max_train is not None:
@@ -45,6 +53,8 @@ def main():
         parser.error("training set is empty")
     if len(val_rows) == 0:
         parser.error("evaluation set is empty")
+    if args.early_stopping_patience < 0:
+        parser.error("--early-stopping-patience cannot be negative")
     print(f"Training examples: {len(train_rows)}; evaluation examples: {len(val_rows)}")
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
@@ -53,7 +63,7 @@ def main():
     def tokenize_rows(rows):
         inputs, targets = [], []
         for row in rows:
-            source, target = row_to_pair(row, schema_map)
+            source, target = row_to_pair(row, schema_map, args.schema_format)
             inputs.append(source)
             targets.append(target)
         encoded = tokenizer(inputs, max_length=args.max_input_length,
@@ -66,6 +76,9 @@ def main():
     train_ds = tokenize_rows(train_rows)
     eval_ds = tokenize_rows(val_rows)
     collator = DataCollatorForSeq2Seq(tokenizer=tokenizer, model=model)
+    device = "cuda" if torch.cuda.is_available() else (
+        "mps" if torch.backends.mps.is_available() else "cpu"
+    )
 
     training_args = TrainingArguments(
         output_dir=args.output_dir,
@@ -77,10 +90,18 @@ def main():
         logging_steps=25,
         save_strategy="epoch",
         eval_strategy="epoch",
-        save_total_limit=2,
+        save_total_limit=3,
+        load_best_model_at_end=True,
+        metric_for_best_model="eval_loss",
+        greater_is_better=False,
         fp16=torch.cuda.is_available(),
         report_to="none",
         seed=args.seed,
+    )
+    callbacks = (
+        [EarlyStoppingCallback(early_stopping_patience=args.early_stopping_patience)]
+        if args.early_stopping_patience
+        else []
     )
     trainer = Trainer(
         model=model,
@@ -89,10 +110,50 @@ def main():
         eval_dataset=eval_ds,
         data_collator=collator,
         processing_class=tokenizer,
+        callbacks=callbacks,
     )
-    trainer.train()
+    started = time.perf_counter()
+    train_result = trainer.train(
+        resume_from_checkpoint=args.resume_from_checkpoint
+    )
+    training_seconds = time.perf_counter() - started
     trainer.save_model(args.output_dir)
     tokenizer.save_pretrained(args.output_dir)
+    model_size_bytes = sum(
+        os.path.getsize(os.path.join(args.output_dir, filename))
+        for filename in os.listdir(args.output_dir)
+        if filename.endswith((".safetensors", ".bin"))
+    )
+    run_metadata = {
+        "model": args.model,
+        "output_dir": args.output_dir,
+        "training_examples": len(train_rows),
+        "evaluation_examples": len(val_rows),
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "learning_rate": args.learning_rate,
+        "early_stopping_patience": args.early_stopping_patience,
+        "schema_format": args.schema_format,
+        "seed": args.seed,
+        "max_input_length": args.max_input_length,
+        "max_target_length": args.max_target_length,
+        "training_seconds": training_seconds,
+        "train_metrics": train_result.metrics,
+        "evaluation_history": [
+            record for record in trainer.state.log_history if "eval_loss" in record
+        ],
+        "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
+        "saved_model_size_bytes": model_size_bytes,
+        "device": device,
+        "platform": platform.platform(),
+        "python_version": platform.python_version(),
+        "torch_version": torch.__version__,
+        "best_checkpoint": trainer.state.best_model_checkpoint,
+        "best_eval_loss": trainer.state.best_metric,
+        "best_global_step": trainer.state.best_global_step,
+    }
+    with open(os.path.join(args.output_dir, "run_metadata.json"), "w", encoding="utf-8") as f:
+        json.dump(run_metadata, f, indent=2)
     print(f"Saved model to {args.output_dir}")
 
 

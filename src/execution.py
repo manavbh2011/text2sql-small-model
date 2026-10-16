@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import time
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
@@ -65,4 +66,19 @@ def results_match(
     has_order_by = re.compile(r"\border\s+by\b", re.IGNORECASE)
     if has_order_by.search(reference):
         return prediction_rows == reference_rows
-    return set(prediction_rows) == set(reference_rows)
+    return Counter(prediction_rows) == Counter(reference_rows)
+
+
+def execution_outcome(
+    prediction_rows: tuple[tuple[object, ...], ...] | None,
+    reference_rows: tuple[tuple[object, ...], ...] | None,
+    reference: str,
+) -> str:
+    """Classify whether the reference or prediction failed, or results matched."""
+    if reference_rows is None:
+        return "reference_error"
+    if prediction_rows is None:
+        return "prediction_error"
+    if results_match(prediction_rows, reference_rows, reference):
+        return "match"
+    return "mismatch"

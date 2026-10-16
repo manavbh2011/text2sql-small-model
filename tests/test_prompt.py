@@ -1,6 +1,7 @@
 import unittest
 
 from src.data import format_input
+from src.data import format_schema
 
 
 class PromptTests(unittest.TestCase):
@@ -16,12 +17,30 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Database: concert_singer", prompt)
         self.assertIn("Schema: singer (id, name)", prompt)
         self.assertTrue(prompt.endswith("SQL:"))
+        self.assertIn("Schema: singer (id, name)", prompt)
 
     def test_prompt_without_schema_still_has_explicit_sql_instruction(self):
         prompt = format_input("How many singers?", "concert_singer", {})
         self.assertIn("Return only the SQL query.", prompt)
         self.assertIn("Database: concert_singer", prompt)
         self.assertNotIn("Schema:", prompt)
+
+    def test_structured_schema_marks_primary_keys_and_foreign_keys(self):
+        schema = {
+            "table_names_original": ["parent", "child"],
+            "column_names_original": [
+                [-1, "*"],
+                [0, "id"],
+                [1, "id"],
+                [1, "parent_id"],
+            ],
+            "primary_keys": [1, 2],
+            "foreign_keys": [[3, 1]],
+        }
+        formatted = format_schema(schema, "structured")
+        self.assertIn("parent (id [PK])", formatted)
+        self.assertIn("child (id [PK], parent_id)", formatted)
+        self.assertIn("Foreign keys: child.parent_id -> parent.id", formatted)
 
 
 if __name__ == "__main__":

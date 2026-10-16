@@ -5,7 +5,12 @@ import zipfile
 from pathlib import Path
 
 from src.download_spider_databases import extract_databases
-from src.execution import find_database, results_match, run_read_only_query
+from src.execution import (
+    execution_outcome,
+    find_database,
+    results_match,
+    run_read_only_query,
+)
 
 
 class ExecutionTests(unittest.TestCase):
@@ -49,11 +54,11 @@ class ExecutionTests(unittest.TestCase):
         target.touch()
         self.assertEqual(find_database(str(db_dir.parent), "sample_db"), target)
 
-    def test_unordered_results_compare_as_sets(self):
+    def test_unordered_results_compare_as_multisets(self):
         self.assertTrue(
             results_match(
                 ((2,), (1,), (1,)),
-                ((1,), (2,)),
+                ((1,), (1,), (2,)),
                 "SELECT value FROM items",
             )
         )
@@ -61,6 +66,13 @@ class ExecutionTests(unittest.TestCase):
             results_match(
                 ((2,), (1,), (1,)),
                 ((1,), (1,), (1,)),
+                "SELECT value FROM items",
+            )
+        )
+        self.assertFalse(
+            results_match(
+                ((2,), (1,)),
+                ((2,), (1,), (1,)),
                 "SELECT value FROM items",
             )
         )
@@ -81,6 +93,24 @@ class ExecutionTests(unittest.TestCase):
                 ((1,), (2,)),
                 "SELECT value FROM items",
             )
+        )
+
+    def test_execution_outcome_partitions_errors_matches_and_mismatches(self):
+        self.assertEqual(
+            execution_outcome(None, ((1,),), "SELECT value"),
+            "prediction_error",
+        )
+        self.assertEqual(
+            execution_outcome(((1,),), None, "SELECT value"),
+            "reference_error",
+        )
+        self.assertEqual(
+            execution_outcome(((1,),), ((1,),), "SELECT value"),
+            "match",
+        )
+        self.assertEqual(
+            execution_outcome(((2,),), ((1,),), "SELECT value"),
+            "mismatch",
         )
 
     def test_extracts_only_spider_sqlite_files(self):

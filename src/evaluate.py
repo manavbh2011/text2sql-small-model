@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import time
 import sqlite3
@@ -12,7 +13,7 @@ import torch
 from tqdm import tqdm
 from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
 from src.data import load_schema_map, load_spider, row_to_pair
-from src.execution import find_database, run_read_only_query, results_match
+from src.execution import execution_outcome, find_database, run_read_only_query
 
 
 def normalize_sql(sql: str) -> str:
@@ -29,6 +30,9 @@ def main():
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--max-input-length", type=int, default=512)
     parser.add_argument("--max-new-tokens", type=int, default=256)
+    parser.add_argument(
+        "--schema-format", choices=["compact", "structured"], default="compact"
+    )
     parser.add_argument("--output", default=None)
     parser.add_argument(
         "--database-dir",
@@ -44,7 +48,7 @@ def main():
     if args.execution_timeout <= 0:
         parser.error("--execution-timeout must be positive")
 
-    schemas = load_schema_map()
+    schemas = load_schema_map(schema_format=args.schema_format)
     databases = {}
     if args.database_dir:
         for db_id in set(data["db_id"]):
@@ -56,13 +60,20 @@ def main():
                           "mps" if torch.backends.mps.is_available() else "cpu")
     model.to(device)
     model.eval()
+    parameter_count = sum(parameter.numel() for parameter in model.parameters())
+    model_size_bytes = sum(
+        parameter.numel() * parameter.element_size()
+        for parameter in model.parameters()
+    )
 
     predictions, references = [], []
     durations = []
     batch_size = max(1, args.batch_size)
     for start in tqdm(range(0, len(data), batch_size), desc="Generating"):
         rows = [data[i] for i in range(start, min(start + batch_size, len(data)))]
-        inputs = [row_to_pair(row, schemas)[0] for row in rows]
+        inputs = [
+            row_to_pair(row, schemas, args.schema_format)[0] for row in rows
+        ]
         references.extend([row["query"] for row in rows])
         encoded = tokenizer(inputs, return_tensors="pt", padding=True,
                             truncation=True, max_length=args.max_input_length)
@@ -86,6 +97,9 @@ def main():
     execution_matches = []
     prediction_execution_errors = 0
     reference_execution_errors = 0
+    execution_mismatches = 0
+    execution_denominator = 0
+    prediction_execution_errors_on_valid_references = 0
     example_results = []
     for index, (prediction, reference) in enumerate(zip(predictions, references)):
         example_result = {
@@ -115,16 +129,24 @@ def main():
             except sqlite3.Error as exc:
                 reference_rows = None
                 reference_error = str(exc)
-                reference_execution_errors += 1
-            execution_match = (
-                prediction_rows is not None
-                and reference_rows is not None
-                and results_match(
-                    prediction_rows, reference_rows, reference
-                )
+            outcome = execution_outcome(
+                prediction_rows, reference_rows, reference
             )
-            execution_matches.append(execution_match)
+            if outcome == "reference_error":
+                reference_execution_errors += 1
+            else:
+                execution_denominator += 1
+                if outcome == "match":
+                    execution_matches.append(True)
+                elif outcome == "prediction_error":
+                    execution_matches.append(False)
+                    prediction_execution_errors_on_valid_references += 1
+                else:
+                    execution_matches.append(False)
+                    execution_mismatches += 1
+            execution_match = outcome == "match"
             example_result["execution_match"] = execution_match
+            example_result["execution_status"] = outcome
             if prediction_error:
                 example_result["prediction_execution_error"] = prediction_error
             if reference_error:
@@ -133,31 +155,61 @@ def main():
 
     results = {
         "model": args.model,
+        "parameter_count": parameter_count,
+        "model_size_bytes_in_memory": model_size_bytes,
         "split": args.split,
         "n_examples": len(references),
+        "batch_size": batch_size,
+        "max_input_length": args.max_input_length,
+        "max_new_tokens": args.max_new_tokens,
+        "schema_format": args.schema_format,
         "exact_match_accuracy": sum(exact) / max(1, len(exact)),
         "sqlparse_nonempty_rate": sum(valid) / max(1, len(valid)),
         "mean_generation_seconds_per_example": sum(durations) / max(1, len(durations)),
         "schema_file_loaded": bool(schemas),
         "execution_accuracy": (
-            sum(execution_matches) / max(1, len(execution_matches))
-            if args.database_dir else None
+            sum(execution_matches) / execution_denominator
+            if args.database_dir and execution_denominator else None
         ),
         "execution_matches": sum(execution_matches) if args.database_dir else None,
+        "execution_denominator": (
+            execution_denominator if args.database_dir else None
+        ),
+        "execution_mismatches": (
+            execution_mismatches if args.database_dir else None
+        ),
         "prediction_execution_errors": (
             prediction_execution_errors if args.database_dir else None
+        ),
+        "prediction_execution_errors_on_valid_references": (
+            prediction_execution_errors_on_valid_references
+            if args.database_dir else None
         ),
         "reference_execution_errors": (
             reference_execution_errors if args.database_dir else None
         ),
         "database_dir": args.database_dir,
+        "execution_comparison_method": (
+            "SQLite result multiset; preserves row order when reference has ORDER BY"
+            if args.database_dir else None
+        ),
+        "inference_device": str(device),
+        "platform": platform.platform(),
+        "python_version": platform.python_version(),
+        "torch_version": torch.__version__,
         "note": (
             "Exact match is strict. sqlparse nonempty rate is not full SQL "
-            "validation. Execution accuracy compares SQLite results; it is "
-            "available only when --database-dir is provided."
+            "validation. Execution accuracy compares SQLite result multisets, "
+            "preserving order when the reference has ORDER BY. It does not align "
+            "projected columns like Spider's official evaluator and is not the "
+            "official test-suite metric."
         ),
         "examples": example_results,
     }
+    training_metadata_path = os.path.join(args.model, "run_metadata.json")
+    if os.path.isfile(training_metadata_path):
+        with open(training_metadata_path, encoding="utf-8") as metadata_file:
+            results["training_run"] = json.load(metadata_file)
     output = args.output or f"results/{args.split}_evaluation.json"
     os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
     with open(output, "w", encoding="utf-8") as f:
