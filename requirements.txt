@@ -5,3 +5,4 @@ accelerate>=0.33
 sentencepiece>=0.2
 sqlparse>=0.5
 tqdm>=4.66
+nltk>=3.8

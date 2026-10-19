@@ -71,7 +71,7 @@ python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 3 \
 Check input-length truncation before a schema experiment:
 
 ```bash
-python -m src.inspect_schema --model google-t5/t5-small --max-input-length 512
+python -m src.inspect_schema --model google-t5/t5-small --limits 512 768 1024
 ```
 
 For a controlled structured-schema experiment, keep model, data split, seed, input length, and optimization settings fixed; change only the schema format and use a new output directory:
@@ -135,6 +135,42 @@ Schema names are extracted from `tables.json`. If `tables.json` is absent, the s
 - **Execution outcome counts**: matches, executable mismatches, prediction errors, and reference errors are reported separately. Their counts account for the complete evaluation denominator.
 
 Exact match and parse validity are not substitutes for execution accuracy. Before making research claims, evaluate using Spider's official test-suite evaluator with its databases and schema files.
+
+### Spider official test-suite evaluation
+
+The official evaluator and test-suite databases are maintained separately from this repository. Set them up once after cloning:
+
+```bash
+python -m pip install -r requirements.txt
+python -m nltk.downloader punkt punkt_tab
+git clone https://github.com/taoyds/test-suite-sql-eval.git /tmp/test-suite-sql-eval
+git -C /tmp/test-suite-sql-eval checkout e97acc546ecbee8fa27fa8dbf025ef61493a876c
+```
+
+Download `testsuitedatabases.zip` (about 1.2 GB) from the official [test-suite evaluator instructions](https://github.com/taoyds/test-suite-sql-eval#setting-up), then extract the `database/` directory under `data/raw/spider_test_suite/`:
+
+```bash
+mkdir -p data/raw/spider_test_suite
+unzip ~/Downloads/testsuitedatabases.zip 'database/*' \
+  -d data/raw/spider_test_suite
+```
+
+The resulting layout should contain paths such as `data/raw/spider_test_suite/database/concert_singer/concert_singer.sqlite` and the suite databases for that schema. Keep the archive and extracted databases out of Git; they are not included in this repository.
+
+After generating a full Spider validation result with `src.evaluate`, convert it to the official input format and run both official metrics:
+
+```bash
+python -m src.format_spider_official_eval \
+  --results results/compact_7k_e1_1024_validation.json
+python /tmp/test-suite-sql-eval/evaluation.py \
+  --gold results/spider_official/gold.txt \
+  --pred results/spider_official/predictions.txt \
+  --db data/raw/spider_test_suite/database \
+  --table data/raw/tables.json \
+  --etype all
+```
+
+Use the default evaluator settings when reporting Spider's test-suite accuracy. `--plug_value` changes scoring to ignore value prediction and is not appropriate when reporting this model's predicted values. The official evaluation requires the reference SQL and database IDs in the result JSON, so use a labeled split such as validation; Spider test labels are not publicly released.
 
 ## Experimental discipline
 
