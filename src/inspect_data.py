@@ -1,6 +1,6 @@
 """Print sample rows and report schema coverage."""
 import argparse
-from src.data import load_schema_map, load_spider, row_to_pair
+from src.data import load_schema_map, load_benchmark, row_to_pair
 
 
 def main():
@@ -8,7 +8,7 @@ def main():
     parser.add_argument("--n", type=int, default=5)
     args = parser.parse_args()
 
-    data = load_spider()
+    data = load_benchmark()
     schema_map = load_schema_map()
     print(f"Dataset splits: { {name: len(split) for name, split in data.items()} }")
     print(f"Schemas loaded: {len(schema_map)}")

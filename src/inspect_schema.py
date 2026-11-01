@@ -14,7 +14,7 @@ from src.data import (
     format_input,
     format_schema,
     load_schema_records,
-    load_spider,
+    load_benchmark,
 )
 
 
@@ -164,7 +164,7 @@ def main() -> None:
     if any(limit < 1 for limit in args.limits):
         parser.error("--limits values must be positive")
 
-    data = load_spider()
+    data = load_benchmark()
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     tokenizer.model_max_length = max(tokenizer.model_max_length, 100_000)
     formats = (

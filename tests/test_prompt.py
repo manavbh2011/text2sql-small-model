@@ -25,6 +25,19 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Database: concert_singer", prompt)
         self.assertNotIn("Schema:", prompt)
 
+    def test_evidence_follows_question_when_present(self):
+        prompt = format_input("Q?", "db", {"db": "t (a)"}, evidence="a means age")
+        self.assertIn("Question: Q?\nEvidence: a means age\nDatabase: db", prompt)
+
+    def test_composite_primary_keys_are_marked(self):
+        schema = {
+            "table_names_original": ["pair"],
+            "column_names_original": [[-1, "*"], [0, "a"], [0, "b"]],
+            "primary_keys": [[1, 2]],
+            "foreign_keys": [],
+        }
+        self.assertIn("pair (a [PK], b [PK])", format_schema(schema, "structured"))
+
     def test_structured_schema_marks_primary_keys_and_foreign_keys(self):
         schema = {
             "table_names_original": ["parent", "child"],

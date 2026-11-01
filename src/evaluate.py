@@ -11,7 +11,10 @@ import sqlite3
 import sqlparse
 import torch
 from tqdm import tqdm
-from src.data import load_model, load_schema_map, load_spider, row_to_pair
+from src.data import (
+    BENCHMARKS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_model,
+    load_schema_map, row_to_pair,
+)
 from src.execution import execution_outcome, find_database, run_read_only_query
 
 
@@ -27,6 +30,7 @@ def score_predictions(rows, predictions, databases=None, timeout=5.0):
     exact = [normalize_sql(p) == normalize_sql(r) for p, r in zip(predictions, references)]
     valid = [bool(sqlparse.parse(p)) and bool(sqlparse.parse(p)[0].tokens) for p in predictions]
     execution_matches = []
+    set_matches = []
     prediction_execution_errors = 0
     reference_execution_errors = 0
     execution_mismatches = 0
@@ -42,6 +46,8 @@ def score_predictions(rows, predictions, databases=None, timeout=5.0):
             "exact_match": exact[index],
             "parse_nonempty": valid[index],
         }
+        if rows[index].get("evidence"):
+            example_result["evidence"] = rows[index]["evidence"]
         if databases:
             database = databases[rows[index]["db_id"]]
             try:
@@ -68,6 +74,10 @@ def score_predictions(rows, predictions, databases=None, timeout=5.0):
                 reference_execution_errors += 1
             else:
                 execution_denominator += 1
+                # BIRD's official execution accuracy: same set of rows, order ignored.
+                set_match = prediction_rows is not None and set(prediction_rows) == set(reference_rows)
+                set_matches.append(set_match)
+                example_result["set_execution_match"] = set_match
                 if outcome == "match":
                     execution_matches.append(True)
                 elif outcome == "prediction_error":
@@ -93,6 +103,10 @@ def score_predictions(rows, predictions, databases=None, timeout=5.0):
             if databases and execution_denominator else None
         ),
         "execution_matches": sum(execution_matches) if databases else None,
+        "set_execution_accuracy": (
+            sum(set_matches) / execution_denominator
+            if databases and execution_denominator else None
+        ),
         "execution_denominator": (
             execution_denominator if databases else None
         ),
@@ -116,6 +130,7 @@ def score_predictions(rows, predictions, databases=None, timeout=5.0):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
+    parser.add_argument("--benchmark", choices=BENCHMARKS, default="spider")
     parser.add_argument("--split", default="validation", choices=["train", "validation"])
     parser.add_argument("--limit", type=int, default=200)
     parser.add_argument("--batch-size", type=int, default=4)
@@ -130,16 +145,21 @@ def main():
         default=None,
         help="Spider database root (contains <db_id>/<db_id>.sqlite) for execution scoring",
     )
-    parser.add_argument("--execution-timeout", type=float, default=5.0)
+    parser.add_argument(
+        "--execution-timeout", type=float, default=None,
+        help="Seconds per query; defaults to 5 for Spider and 30 for BIRD",
+    )
     args = parser.parse_args()
+    if args.execution_timeout is None:
+        args.execution_timeout = EXECUTION_TIMEOUTS[args.benchmark]
 
-    data = load_spider()[args.split]
+    data = load_benchmark(args.benchmark)[args.split]
     if args.limit:
         data = data.select(range(min(args.limit, len(data))))
     if args.execution_timeout <= 0:
         parser.error("--execution-timeout must be positive")
 
-    schemas = load_schema_map(schema_format=args.schema_format)
+    schemas = load_schema_map(TABLES_PATHS[args.benchmark], args.schema_format)
     databases = {}
     if args.database_dir:
         for db_id in set(data["db_id"]):
@@ -198,6 +218,7 @@ def main():
     )
     results = {
         "model": args.model,
+        "benchmark": args.benchmark,
         "parameter_count": parameter_count,
         "model_size_bytes_in_memory": model_size_bytes,
         "split": args.split,
@@ -211,7 +232,8 @@ def main():
         **metrics,
         "database_dir": args.database_dir,
         "execution_comparison_method": (
-            "SQLite result multiset; preserves row order when reference has ORDER BY"
+            "SQLite result multiset; preserves row order when reference has ORDER BY. "
+            "set_execution_accuracy ignores order and duplicates (BIRD's official metric)"
             if args.database_dir else None
         ),
         "inference_device": str(device),
@@ -231,7 +253,8 @@ def main():
     if os.path.isfile(training_metadata_path):
         with open(training_metadata_path, encoding="utf-8") as metadata_file:
             results["training_run"] = json.load(metadata_file)
-    output = args.output or f"results/{args.split}_evaluation.json"
+    prefix = "" if args.benchmark == "spider" else f"{args.benchmark}_"
+    output = args.output or f"results/{prefix}{args.split}_evaluation.json"
     os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
     with open(output, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)

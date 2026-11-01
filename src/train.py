@@ -14,12 +14,16 @@ from transformers import (
     DataCollatorForSeq2Seq, EarlyStoppingCallback, Trainer, TrainingArguments,
     set_seed,
 )
-from src.data import load_model, load_schema_map, load_spider, row_to_pair
+from src.data import (
+    BENCHMARKS, TABLES_PATHS, load_benchmark, load_model, load_schema_map,
+    row_to_pair,
+)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
+    parser.add_argument("--benchmark", choices=BENCHMARKS, default="spider")
     parser.add_argument("--output-dir", default="outputs/qwen3.5-0.8b-spider")
     parser.add_argument("--resume-from-checkpoint", default=None)
     parser.add_argument("--max-train", type=int, default=None)
@@ -42,8 +46,8 @@ def main():
     np.random.seed(args.seed)
     os.makedirs(args.output_dir, exist_ok=True)
 
-    raw = load_spider()
-    schema_map = load_schema_map(schema_format=args.schema_format)
+    raw = load_benchmark(args.benchmark)
+    schema_map = load_schema_map(TABLES_PATHS[args.benchmark], args.schema_format)
     train_rows = raw["train"].shuffle(seed=args.seed)
     val_rows = raw["validation"]
     if args.max_train is not None:
@@ -141,6 +145,7 @@ def main():
     )
     run_metadata = {
         "model": args.model,
+        "benchmark": args.benchmark,
         "output_dir": args.output_dir,
         "training_examples": len(train_rows),
         "evaluation_examples": len(val_rows),

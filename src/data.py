@@ -8,16 +8,22 @@ from functools import lru_cache
 from typing import Any
 
 import torch
-from datasets import load_dataset
+from datasets import Dataset, DatasetDict, load_dataset
 from transformers import (
     AutoConfig, AutoModelForCausalLM, AutoModelForSeq2SeqLM, AutoTokenizer,
 )
 
 DATASET_NAME = os.environ.get("TEXT2SQL_DATASET", "xlangai/spider")
 TABLES_PATH = os.environ.get("SPIDER_TABLES_PATH", "data/raw/tables.json")
+BIRD_DIR = "data/raw/bird"
+BENCHMARKS = ("spider", "bird")
+TABLES_PATHS = {"spider": TABLES_PATH, "bird": f"{BIRD_DIR}/tables.json"}
+DATABASE_DIRS = {"spider": "data/raw/spider/database", "bird": f"{BIRD_DIR}/dev_databases"}
+# BIRD's official evaluator allows 30 seconds per query; its databases are much larger.
+EXECUTION_TIMEOUTS = {"spider": 5.0, "bird": 30.0}
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def load_schema_records(path: str = TABLES_PATH) -> dict[str, dict[str, Any]]:
     """Return Spider schema records indexed by database ID."""
     if not os.path.exists(path):
@@ -68,7 +74,11 @@ def format_schema(record: dict[str, Any], schema_format: str = "compact") -> str
     if schema_format != "structured":
         raise ValueError(f"Unknown schema format: {schema_format}")
 
-    primary_keys = set(record.get("primary_keys", []))
+    primary_keys = {
+        column
+        for key in record.get("primary_keys", [])
+        for column in (key if isinstance(key, list) else [key])
+    }
     table_parts = []
     for index, table_name in enumerate(table_names):
         columns = [
@@ -111,9 +121,30 @@ def load_model(name: str):
     return tokenizer, model, True
 
 
-def load_spider():
-    """Load Spider from Hugging Face. Expected splits: train, validation."""
-    return load_dataset(DATASET_NAME)
+def load_benchmark(name: str = "spider") -> DatasetDict:
+    """Load train and validation splits with question, query, db_id (and BIRD evidence)."""
+    if name == "spider":
+        return load_dataset(DATASET_NAME)
+    if name != "bird":
+        raise ValueError(f"Unknown benchmark: {name}")
+    splits = {}
+    for split, filename in (("train", "train.json"), ("validation", "dev.json")):
+        path = os.path.join(BIRD_DIR, filename)
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"{path} not found; run python -m src.download_bird")
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)
+        splits[split] = Dataset.from_list([
+            {
+                "db_id": row["db_id"],
+                "question": row["question"],
+                "evidence": row.get("evidence", ""),
+                "query": row["SQL"],
+                "difficulty": row.get("difficulty", ""),
+            }
+            for row in rows
+        ])
+    return DatasetDict(splits)
 
 
 def format_input(
@@ -121,14 +152,18 @@ def format_input(
     db_id: str,
     schema_map: dict[str, str],
     schema_format: str = "compact",
+    evidence: str | None = None,
 ) -> str:
+    question_lines = f"Question: {question}\n"
+    if evidence:
+        question_lines += f"Evidence: {evidence}\n"
     schema = schema_map.get(db_id)
     if schema:
         schema_label = "Schema" if schema_format == "compact" else "Structured schema"
         return (
             "text-to-sql: Generate a SQL query for the English question using "
             "the database schema. Return only the SQL query.\n"
-            f"Question: {question}\n"
+            f"{question_lines}"
             f"Database: {db_id}\n"
             f"{schema_label}: {schema}\n"
             "SQL:"
@@ -136,7 +171,7 @@ def format_input(
     return (
         "text-to-sql: Generate a SQL query for the English question. "
         "Return only the SQL query.\n"
-        f"Question: {question}\n"
+        f"{question_lines}"
         f"Database: {db_id}\n"
         "SQL:"
     )
@@ -148,6 +183,7 @@ def row_to_pair(
     schema_format: str = "compact",
 ) -> tuple[str, str]:
     return (
-        format_input(row["question"], row["db_id"], schema_map, schema_format),
+        format_input(row["question"], row["db_id"], schema_map, schema_format,
+                     row.get("evidence")),
         row["query"],
     )

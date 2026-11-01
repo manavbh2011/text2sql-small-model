@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from src.data import BENCHMARKS
 from src.format_spider_official_eval import read_examples, write_official_files
 
 
@@ -73,6 +74,7 @@ def main() -> None:
     parser.add_argument(
         "--output-dir", type=Path, default=Path("results/model_comparison")
     )
+    parser.add_argument("--benchmark", choices=BENCHMARKS, default="spider")
     parser.add_argument(
         "--split", choices=["train", "validation"], default="validation"
     )
@@ -109,6 +111,8 @@ def main() -> None:
         parser.error(
             "--official-evaluator and --official-database-dir must be supplied together"
         )
+    if args.official_evaluator and args.benchmark != "spider":
+        parser.error("--official-evaluator is the Spider test-suite evaluator")
     if args.official_evaluator and not args.tables.is_file():
         parser.error(f"Schema table file does not exist: {args.tables}")
 
@@ -131,6 +135,8 @@ def main() -> None:
             "src.evaluate",
             "--model",
             model,
+            "--benchmark",
+            args.benchmark,
             "--split",
             args.split,
             "--limit",
@@ -164,6 +170,7 @@ def main() -> None:
         record: dict[str, Any] = {
             "model": model,
             "model_slug": slug,
+            "benchmark": args.benchmark,
             "split": metrics["split"],
             "n_examples": metrics["n_examples"],
             "max_input_length": metrics["max_input_length"],
@@ -178,6 +185,7 @@ def main() -> None:
             "strict_sql_string_match": metrics["exact_match_accuracy"],
             "sqlite_execution_accuracy": metrics.get("execution_accuracy"),
             "execution_matches": metrics.get("execution_matches"),
+            "set_execution_accuracy": metrics.get("set_execution_accuracy"),
             "evaluation_result": str(evaluation_path),
         }
         training_metadata = load_run_metadata(model)

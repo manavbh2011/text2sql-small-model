@@ -110,7 +110,7 @@ python -m src.compare_models \
   --split validation --limit 0 --batch-size 4 \
   --max-input-length 512 --schema-format compact \
   --database-dir data/raw/spider/database \
-  --official-evaluator /tmp/test-suite-sql-eval/evaluation.py \
+  --official-evaluator data/raw/test-suite-sql-eval/evaluation.py \
   --official-database-dir data/raw/spider_test_suite/database \
   --tables data/raw/tables.json \
   --output-dir results/small-vs-base
@@ -173,8 +173,8 @@ The official evaluator and test-suite databases are maintained separately from t
 ```bash
 python -m pip install -r requirements.txt
 python -m nltk.downloader punkt punkt_tab
-git clone https://github.com/taoyds/test-suite-sql-eval.git /tmp/test-suite-sql-eval
-git -C /tmp/test-suite-sql-eval checkout e97acc546ecbee8fa27fa8dbf025ef61493a876c
+git clone https://github.com/taoyds/test-suite-sql-eval.git data/raw/test-suite-sql-eval
+git -C data/raw/test-suite-sql-eval checkout e97acc546ecbee8fa27fa8dbf025ef61493a876c
 ```
 
 Download `testsuitedatabases.zip` (about 1.2 GB) from the official [test-suite evaluator instructions](https://github.com/taoyds/test-suite-sql-eval#setting-up), then extract the `database/` directory under `data/raw/spider_test_suite/`:
@@ -192,7 +192,7 @@ After generating a full Spider validation result with `src.evaluate`, convert it
 ```bash
 python -m src.format_spider_official_eval \
   --results results/compact_7k_e1_1024_validation.json
-python /tmp/test-suite-sql-eval/evaluation.py \
+python data/raw/test-suite-sql-eval/evaluation.py \
   --gold results/spider_official/gold.txt \
   --pred results/spider_official/predictions.txt \
   --db data/raw/spider_test_suite/database \
@@ -201,6 +201,31 @@ python /tmp/test-suite-sql-eval/evaluation.py \
 ```
 
 Use the default evaluator settings when reporting Spider's test-suite accuracy. `--plug_value` changes scoring to ignore value prediction and is not appropriate when reporting this model's predicted values. The official evaluation requires the reference SQL and database IDs in the result JSON, so use a labeled split such as validation; Spider test labels are not publicly released.
+
+## Second benchmark: BIRD
+
+[BIRD](https://bird-bench.github.io/) is harder than Spider: 95 large, messy real-world databases, and questions that come with an `evidence` hint (for example what a column code means). It has 9,428 training and 1,534 dev questions; the dev set is used as the `validation` split. Install it once:
+
+```bash
+python -m src.download_bird
+```
+
+This reads only `train.json` and `train_tables.json` out of the 9 GB official train archive (the train databases are not needed for training), downloads the 346 MB dev archive, and installs everything under `data/raw/bird` (about 1.4 GB). All files are checksum-verified. It uses the official dev release (`dev_20240627`), so scores are comparable with published BIRD results; the November 2025 `bird_sql_dev_20251106` release rewrites many questions and is not used.
+
+Pass `--benchmark bird` to `src.train`, `src.evaluate`, `src.llm_baseline`, and `src.compare_models`. The prompt adds an `Evidence:` line after the question; Spider prompts are unchanged. BIRD schemas are longer, so raise the input limit for the small model (with the compact schema, about 12% of dev prompts exceed 512 Qwen tokens and the longest is about 1,040):
+
+```bash
+python -m src.train --model Qwen/Qwen3.5-0.8B --benchmark bird \
+  --max-input-length 1536 --output-dir outputs/qwen3.5-0.8b-bird
+python -m src.evaluate --model outputs/qwen3.5-0.8b-bird --benchmark bird \
+  --limit 0 --max-input-length 1536 \
+  --database-dir data/raw/bird/dev_databases \
+  --output results/bird_qwen_validation.json
+python -m src.llm_baseline --model claude-opus-5-5 --benchmark bird --limit 0 \
+  --database-dir data/raw/bird/dev_databases
+```
+
+Report `set_execution_accuracy` for BIRD. It is BIRD's official execution accuracy: a prediction is correct when it returns the same set of rows as the reference, ignoring order and duplicates. The query timeout defaults to 30 seconds for BIRD, matching the official evaluator (5 seconds for Spider). On the development Mac, 2 of the 1,534 reference queries exceed 30 seconds; they are reported as reference errors and left out of the denominator, whereas BIRD's own script would count them as wrong for every model. The Spider test-suite evaluator does not apply to BIRD, and `src.cost_comparison` reports BIRD's set-based accuracy automatically for BIRD results.
 
 ## Experimental discipline
 
@@ -225,6 +250,7 @@ text2sql-small-model/
 │   ├── inspect_data.py
 │   ├── inspect_schema.py
 │   ├── download_spider_databases.py
+│   ├── download_bird.py
 │   ├── train.py
 │   └── evaluate.py
 ├── .gitignore

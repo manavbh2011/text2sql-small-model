@@ -8,7 +8,7 @@ from pathlib import Path
 from transformers import AutoTokenizer
 
 from src.compare_models import parse_official_scores
-from src.data import format_input, load_schema_map, load_spider
+from src.data import TABLES_PATHS, format_input, load_benchmark, load_schema_map
 
 
 def load(path: Path) -> dict:
@@ -19,29 +19,35 @@ def official_tsa(log: Path | None) -> float | None:
     return parse_official_scores(log.read_text(encoding="utf-8"))[0] if log else None
 
 
-def execution_accuracy(examples: list[dict]) -> float | None:
+def execution_accuracy(examples: list[dict], benchmark: str) -> float | None:
+    """Spider: project multiset match. BIRD: official set-based EX."""
     scored = [e for e in examples if e.get("execution_status") not in (None, "reference_error")]
-    return sum(e["execution_status"] == "match" for e in scored) / len(scored) if scored else None
+    if not scored:
+        return None
+    if benchmark == "bird":
+        return sum(e["set_execution_match"] for e in scored) / len(scored)
+    return sum(e["execution_status"] == "match" for e in scored) / len(scored)
 
 
 def small_summary(results: dict, n: int) -> dict:
     examples = results["examples"][:n]
     run = results.get("training_run") or {}
     schema_format = results.get("schema_format") or run.get("schema_format") or "compact"
-    schemas = load_schema_map(schema_format=schema_format)
+    benchmark = results.get("benchmark", "spider")
+    schemas = load_schema_map(TABLES_PATHS[benchmark], schema_format)
     tokenizer = AutoTokenizer.from_pretrained(results["model"])
     input_tokens = [
-        len(tokenizer(format_input(e["question"], e["db_id"], schemas, schema_format)).input_ids)
+        len(tokenizer(format_input(e["question"], e["db_id"], schemas, schema_format, e.get("evidence"))).input_ids)
         for e in examples
     ]
     output_tokens = [len(tokenizer(e["prediction"]).input_ids) for e in examples]
 
     training_tokens = None
     if run:
-        train = load_spider()["train"]
+        train = load_benchmark(benchmark)["train"]
         max_in, max_out = run["max_input_length"], run["max_target_length"]
         per_example = sum(
-            min(len(tokenizer(format_input(r["question"], r["db_id"], schemas, schema_format)).input_ids), max_in)
+            min(len(tokenizer(format_input(r["question"], r["db_id"], schemas, schema_format, r.get("evidence"))).input_ids), max_in)
             + min(len(tokenizer(text_target=r["query"]).input_ids), max_out)
             for r in train
         ) / len(train)
@@ -53,7 +59,7 @@ def small_summary(results: dict, n: int) -> dict:
         "mean_output_tokens": sum(output_tokens) / n,
         "one_time_training_tokens": training_tokens,
         "mean_seconds_per_query": results["mean_generation_seconds_per_example"],
-        "execution_accuracy": execution_accuracy(examples),
+        "execution_accuracy": execution_accuracy(examples, benchmark),
     }
 
 
@@ -66,7 +72,9 @@ def llm_summary(results: dict, queries_per_month: int) -> dict:
         "batch_cost_per_query_usd": results["batch_api_cost_per_query_usd"],
         "monthly_cost_usd": results["cost_per_query_usd"] * queries_per_month,
         "mean_seconds_per_query": results["mean_generation_seconds_per_example"],
-        "execution_accuracy": execution_accuracy(results["examples"]),
+        "execution_accuracy": execution_accuracy(
+            results["examples"], results.get("benchmark", "spider")
+        ),
     }
 
 

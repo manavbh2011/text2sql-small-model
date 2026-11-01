@@ -11,7 +11,10 @@ from pathlib import Path
 import anthropic
 from tqdm import tqdm
 
-from src.data import load_schema_map, load_spider, row_to_pair
+from src.data import (
+    BENCHMARKS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_schema_map,
+    row_to_pair,
+)
 from src.evaluate import score_predictions
 from src.execution import find_database
 
@@ -85,6 +88,7 @@ def main():
     parser.add_argument(
         "--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"]
     )
+    parser.add_argument("--benchmark", choices=BENCHMARKS, default="spider")
     parser.add_argument("--split", default="validation", choices=["train", "validation"])
     parser.add_argument(
         "--limit", type=int, default=20,
@@ -94,24 +98,32 @@ def main():
         "--schema-format", choices=["compact", "structured"], default="compact"
     )
     parser.add_argument("--database-dir", default=None)
-    parser.add_argument("--execution-timeout", type=float, default=5.0)
+    parser.add_argument(
+        "--execution-timeout", type=float, default=None,
+        help="Seconds per query; defaults to 5 for Spider and 30 for BIRD",
+    )
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--output", default=None)
     args = parser.parse_args()
     if args.limit < 0:
         parser.error("--limit cannot be negative")
+    if args.execution_timeout is None:
+        args.execution_timeout = EXECUTION_TIMEOUTS[args.benchmark]
 
-    data = load_spider()[args.split]
+    data = load_benchmark(args.benchmark)[args.split]
     if args.limit:
         data = data.select(range(min(args.limit, len(data))))
     rows = list(data)
-    schemas = load_schema_map(schema_format=args.schema_format)
+    schemas = load_schema_map(TABLES_PATHS[args.benchmark], args.schema_format)
     databases = (
         {db_id: find_database(args.database_dir, db_id) for db_id in set(data["db_id"])}
         if args.database_dir else None
     )
 
-    output = Path(args.output or f"results/{args.model}_{args.effort}_{args.split}.json")
+    prefix = "" if args.benchmark == "spider" else f"{args.benchmark}_"
+    output = Path(
+        args.output or f"results/{prefix}{args.model}_{args.effort}_{args.split}.json"
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     # Each response is appended as it arrives so a rerun resumes instead of paying again.
     cache_path = output.with_suffix(".responses.jsonl")
@@ -160,6 +172,7 @@ def main():
     results = {
         "model": args.model,
         "effort": args.effort,
+        "benchmark": args.benchmark,
         "split": args.split,
         "n_examples": n,
         "schema_format": args.schema_format,

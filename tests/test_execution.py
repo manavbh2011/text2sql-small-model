@@ -130,6 +130,19 @@ class ExecutionTests(unittest.TestCase):
             ((3,),),
         )
 
+    def test_set_execution_match_ignores_duplicates_and_order(self):
+        from src.evaluate import score_predictions
+
+        rows = [{"question": "q", "db_id": "db", "query": "SELECT value FROM items ORDER BY value"}] * 2
+        metrics, examples = score_predictions(
+            rows,
+            ["SELECT DISTINCT value FROM items ORDER BY value DESC", "SELECT 3"],
+            {"db": self.database},
+        )
+        self.assertEqual([e["set_execution_match"] for e in examples], [True, False])
+        self.assertEqual(metrics["set_execution_accuracy"], 0.5)
+        self.assertEqual(metrics["execution_accuracy"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
