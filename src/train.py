@@ -1,4 +1,4 @@
-"""Supervised fine-tuning starter using Hugging Face Trainer and T5."""
+"""Supervised fine-tuning with Hugging Face Trainer for causal LMs (Qwen) or T5."""
 from __future__ import annotations
 
 import argparse
@@ -11,22 +11,23 @@ import numpy as np
 import torch
 from datasets import Dataset
 from transformers import (
-    AutoTokenizer, AutoModelForSeq2SeqLM, DataCollatorForSeq2Seq,
-    EarlyStoppingCallback, Trainer, TrainingArguments, set_seed,
+    DataCollatorForSeq2Seq, EarlyStoppingCallback, Trainer, TrainingArguments,
+    set_seed,
 )
-from src.data import load_schema_map, load_spider, row_to_pair
+from src.data import load_model, load_schema_map, load_spider, row_to_pair
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default="google-t5/t5-small")
-    parser.add_argument("--output-dir", default="outputs/t5-small-spider-instruct")
+    parser.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
+    parser.add_argument("--output-dir", default="outputs/qwen3.5-0.8b-spider")
     parser.add_argument("--resume-from-checkpoint", default=None)
     parser.add_argument("--max-train", type=int, default=None)
     parser.add_argument("--max-eval", type=int, default=None)
     parser.add_argument("--epochs", type=float, default=3)
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--gradient-accumulation-steps", type=int, default=1)
+    parser.add_argument("--learning-rate", type=float, default=2e-5)
     parser.add_argument("--early-stopping-patience", type=int, default=0)
     parser.add_argument(
         "--schema-format", choices=["compact", "structured"], default="compact"
@@ -57,8 +58,7 @@ def main():
         parser.error("--early-stopping-patience cannot be negative")
     print(f"Training examples: {len(train_rows)}; evaluation examples: {len(val_rows)}")
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForSeq2SeqLM.from_pretrained(args.model)
+    tokenizer, model, decoder_only = load_model(args.model)
 
     def tokenize_rows(rows):
         inputs, targets = [], []
@@ -68,10 +68,24 @@ def main():
             targets.append(target)
         encoded = tokenizer(inputs, max_length=args.max_input_length,
                             truncation=True)
-        labels = tokenizer(text_target=targets, max_length=args.max_target_length,
-                           truncation=True)
-        encoded["labels"] = labels["input_ids"]
-        return Dataset.from_dict(encoded)
+        if not decoder_only:
+            labels = tokenizer(text_target=targets,
+                               max_length=args.max_target_length, truncation=True)
+            encoded["labels"] = labels["input_ids"]
+            return Dataset.from_dict(encoded)
+        # Loss covers only the SQL and EOS, not the prompt.
+        answers = tokenizer([" " + t for t in targets],
+                            max_length=args.max_target_length, truncation=True)
+        input_ids, labels = [], []
+        for prompt, answer in zip(encoded["input_ids"], answers["input_ids"]):
+            answer = answer + [tokenizer.eos_token_id]
+            input_ids.append(prompt + answer)
+            labels.append([-100] * len(prompt) + answer)
+        return Dataset.from_dict({
+            "input_ids": input_ids,
+            "attention_mask": [[1] * len(ids) for ids in input_ids],
+            "labels": labels,
+        })
 
     train_ds = tokenize_rows(train_rows)
     eval_ds = tokenize_rows(val_rows)
@@ -85,6 +99,7 @@ def main():
         learning_rate=args.learning_rate,
         per_device_train_batch_size=args.batch_size,
         per_device_eval_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.gradient_accumulation_steps,
         num_train_epochs=args.epochs,
         weight_decay=0.01,
         logging_steps=25,
@@ -94,7 +109,7 @@ def main():
         load_best_model_at_end=True,
         metric_for_best_model="eval_loss",
         greater_is_better=False,
-        fp16=torch.cuda.is_available(),
+        fp16=torch.cuda.is_available() and not decoder_only,
         report_to="none",
         seed=args.seed,
     )
@@ -131,6 +146,7 @@ def main():
         "evaluation_examples": len(val_rows),
         "epochs": args.epochs,
         "batch_size": args.batch_size,
+        "gradient_accumulation_steps": args.gradient_accumulation_steps,
         "learning_rate": args.learning_rate,
         "early_stopping_patience": args.early_stopping_patience,
         "schema_format": args.schema_format,

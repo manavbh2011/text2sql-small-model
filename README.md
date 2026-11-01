@@ -39,23 +39,25 @@ PyTorch installation can vary by platform. If `pip install -r requirements.txt` 
 python -m src.inspect_data --n 5
 ```
 
-2. Fine-tune on all 7,000 training examples for three epochs:
+2. Fine-tune [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) on all 7,000 training examples for three epochs:
 
 ```bash
-python -m src.train --model google-t5/t5-small
+python -m src.train --model Qwen/Qwen3.5-0.8B
 ```
+
+Qwen is a decoder-only model: the prompt and SQL are concatenated, loss is computed only on the SQL and end-of-sequence token, and weights and optimizer state are kept in bfloat16 to reduce memory use for full fine-tuning. If memory runs out, lower `--batch-size` and raise `--gradient-accumulation-steps` to keep the effective batch size. The default learning rate is `2e-5`; T5 runs used `3e-4`, so pass `--learning-rate 3e-4` to reproduce them. T5 checkpoints (`google-t5/t5-small` and the existing `outputs/t5-*` directories) still work with every script, so earlier results stay comparable.
 
 For a quick pipeline smoke test, use a subset instead:
 
 ```bash
-python -m src.train --model google-t5/t5-small --max-train 1000 --epochs 1
+python -m src.train --model Qwen/Qwen3.5-0.8B --max-train 1000 --epochs 1
 ```
 
 Training saves all epoch checkpoints and restores the checkpoint with the lowest validation loss before writing the final model directory. `run_metadata.json` records the selected checkpoint and loss, training duration, device, model size, parameters, arguments, train metrics, and validation-loss history. To train on the complete shuffled training split, omit `--max-train` (or set it to `7000`); `--max-train 0` selects zero rows and is rejected. For the full-data comparison while monitoring the first 200 validation rows:
 
 ```bash
-python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 3 \
-  --output-dir outputs/t5-small-spider-full-7k-e3
+python -m src.train --model Qwen/Qwen3.5-0.8B --max-eval 200 --epochs 3 \
+  --output-dir outputs/qwen3.5-0.8b-spider-full-7k-e3
 ```
 
 Training writes `run_metadata.json` in the output directory with the training duration, device, model size, parameters, arguments, train metrics, and validation-loss history.
@@ -63,29 +65,29 @@ Training writes `run_metadata.json` in the output directory with the training du
 To resume an interrupted run, pass its latest completed checkpoint and keep the original output directory and training arguments:
 
 ```bash
-python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 3 \
-  --output-dir outputs/t5-small-spider-full-7k-e3 \
-  --resume-from-checkpoint outputs/t5-small-spider-full-7k-e3/checkpoint-1750
+python -m src.train --model Qwen/Qwen3.5-0.8B --max-eval 200 --epochs 3 \
+  --output-dir outputs/qwen3.5-0.8b-spider-full-7k-e3 \
+  --resume-from-checkpoint outputs/qwen3.5-0.8b-spider-full-7k-e3/checkpoint-1750
 ```
 
 Check input-length truncation before a schema experiment:
 
 ```bash
-python -m src.inspect_schema --model google-t5/t5-small --limits 512 768 1024
+python -m src.inspect_schema --model Qwen/Qwen3.5-0.8B --limits 512 768 1024
 ```
 
 For a controlled structured-schema experiment, keep model, data split, seed, input length, and optimization settings fixed; change only the schema format and use a new output directory:
 
 ```bash
-python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 3 \
+python -m src.train --model Qwen/Qwen3.5-0.8B --max-eval 200 --epochs 3 \
   --schema-format structured \
-  --output-dir outputs/t5-small-spider-structured-7k-e3
+  --output-dir outputs/qwen3.5-0.8b-spider-structured-7k-e3
 ```
 
 Evaluate it using the same format:
 
 ```bash
-python -m src.evaluate --model outputs/t5-small-spider-structured-7k-e3 \
+python -m src.evaluate --model outputs/qwen3.5-0.8b-spider-structured-7k-e3 \
   --split validation --limit 0 --schema-format structured \
   --database-dir data/raw/spider/database \
   --output results/structured_7k_e3_execution.json
@@ -94,18 +96,46 @@ python -m src.evaluate --model outputs/t5-small-spider-structured-7k-e3 \
 To test a lower learning rate with early stopping, retain the compact schema and use a separate output directory:
 
 ```bash
-python -m src.train --model google-t5/t5-small --max-eval 200 --epochs 5 \
-  --learning-rate 1e-4 --early-stopping-patience 1 \
-  --output-dir outputs/t5-small-spider-lr1e-4-early-stop
+python -m src.train --model Qwen/Qwen3.5-0.8B --max-eval 200 --epochs 5 \
+  --learning-rate 1e-5 --early-stopping-patience 1 \
+  --output-dir outputs/qwen3.5-0.8b-spider-lr1e-5-early-stop
 ```
 
-3. Compare the base and fine-tuned models on the same complete validation split:
+3. Compare model checkpoints on the same complete validation split:
 
 ```bash
-python -m src.evaluate --model google-t5/t5-small --split validation --limit 0 \
-  --output results/baseline_full.json
-python -m src.evaluate --model outputs/t5-small-spider-instruct --split validation --limit 0 \
-  --output results/finetuned_full.json
+python -m src.compare_models \
+  --models outputs/qwen3.5-0.8b-spider-full-7k-e3 \
+    outputs/t5-small-spider-lr1e-4-early-stop \
+  --split validation --limit 0 --batch-size 4 \
+  --max-input-length 512 --schema-format compact \
+  --database-dir data/raw/spider/database \
+  --official-evaluator /tmp/test-suite-sql-eval/evaluation.py \
+  --official-database-dir data/raw/spider_test_suite/database \
+  --tables data/raw/tables.json \
+  --output-dir results/small-vs-base
+```
+
+The comparison command evaluates every model with the same split, prompt format, token limits, batch size, and databases. It writes each model's predictions and evaluator logs plus a summary `comparison.json` and `comparison.csv`. The summary reports official Test Suite Accuracy and exact-set match when the official evaluator is supplied, along with the project SQLite execution score, inference latency, parameter count, model size, and available training-run metadata. To score Qwen before fine-tuning, pass `Qwen/Qwen3.5-0.8B` itself as a model; decoder-only predictions are cut at the first newline because Spider queries are one line. The comparison script does not train models; it compares already available model IDs or checkpoint directories.
+
+### Cost comparison against a Claude model
+
+`src.llm_baseline` sends the same prompt the small model sees to a Claude model, records billed input and output tokens (output includes thinking tokens) and dollar cost per query, and scores the predictions with the same code as `src.evaluate`. It requires `ANTHROPIC_API_KEY` (or an `ant auth login` profile) and makes paid calls; `--limit` defaults to 20, and `--limit 0` runs the full split. Responses are cached next to the output file, so an interrupted run resumes without paying again.
+
+```bash
+python -m src.llm_baseline --model claude-opus-5-5 --effort medium --limit 0 \
+  --database-dir data/raw/spider/database \
+  --output results/claude-opus-5-5_medium_validation.json
+```
+
+`src.cost_comparison` puts a small-model evaluation result and one or more Claude runs side by side. Both report input and output tokens per query, latency, execution accuracy, and official test-suite accuracy (when logs are given). The small model also reports the one-time tokens processed during fine-tuning (mean tokens per training example × examples × epochs). Claude also reports dollar cost per 1,000 queries, with the Batch API discount, and per month. Token counts come from each model's own tokenizer, so they are not directly comparable.
+
+```bash
+python -m src.cost_comparison \
+  --small-results results/qwen_full_7k_e3_execution.json \
+  --small-official-log results/qwen_full_7k_e3_spider_official.log \
+  --llm-results results/claude-opus-5-5_medium_validation.json \
+  --llm-official-logs results/claude-opus-5-5_official/evaluation.log
 ```
 
 Download the Spider SQLite databases once:

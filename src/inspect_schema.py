@@ -153,7 +153,7 @@ def summarize_split(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", default="google-t5/t5-small")
+    parser.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
     parser.add_argument("--limits", type=int, nargs="+", default=[512, 768, 1024])
     parser.add_argument(
         "--schema-format",

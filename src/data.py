@@ -1,4 +1,4 @@
-"""Dataset loading and Spider schema formatting helpers."""
+"""Dataset, model loading, and Spider schema formatting helpers."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,11 @@ import warnings
 from functools import lru_cache
 from typing import Any
 
+import torch
 from datasets import load_dataset
+from transformers import (
+    AutoConfig, AutoModelForCausalLM, AutoModelForSeq2SeqLM, AutoTokenizer,
+)
 
 DATASET_NAME = os.environ.get("TEXT2SQL_DATASET", "xlangai/spider")
 TABLES_PATH = os.environ.get("SPIDER_TABLES_PATH", "data/raw/tables.json")
@@ -93,6 +97,18 @@ def load_schema_map(
         db_id: format_schema(record, schema_format)
         for db_id, record in load_schema_records(path).items()
     }
+
+
+def load_model(name: str):
+    """Return (tokenizer, model, is_decoder_only) for a T5-style or causal LM."""
+    tokenizer = AutoTokenizer.from_pretrained(name)
+    if AutoConfig.from_pretrained(name).is_encoder_decoder:
+        return tokenizer, AutoModelForSeq2SeqLM.from_pretrained(name), False
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    # ponytail: pure bf16 weights and optimizer state so full fine-tuning fits in 16 GB; use LoRA or fp32 master weights if quality suffers.
+    model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16)
+    return tokenizer, model, True
 
 
 def load_spider():

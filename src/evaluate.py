@@ -11,8 +11,7 @@ import sqlite3
 import sqlparse
 import torch
 from tqdm import tqdm
-from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
-from src.data import load_schema_map, load_spider, row_to_pair
+from src.data import load_model, load_schema_map, load_spider, row_to_pair
 from src.execution import execution_outcome, find_database, run_read_only_query
 
 
@@ -22,76 +21,9 @@ def normalize_sql(sql: str) -> str:
     return sql.lower()
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default="google-t5/t5-small")
-    parser.add_argument("--split", default="validation", choices=["train", "validation"])
-    parser.add_argument("--limit", type=int, default=200)
-    parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--max-input-length", type=int, default=512)
-    parser.add_argument("--max-new-tokens", type=int, default=256)
-    parser.add_argument(
-        "--schema-format", choices=["compact", "structured"], default="compact"
-    )
-    parser.add_argument("--output", default=None)
-    parser.add_argument(
-        "--database-dir",
-        default=None,
-        help="Spider database root (contains <db_id>/<db_id>.sqlite) for execution scoring",
-    )
-    parser.add_argument("--execution-timeout", type=float, default=5.0)
-    args = parser.parse_args()
-
-    data = load_spider()[args.split]
-    if args.limit:
-        data = data.select(range(min(args.limit, len(data))))
-    if args.execution_timeout <= 0:
-        parser.error("--execution-timeout must be positive")
-
-    schemas = load_schema_map(schema_format=args.schema_format)
-    databases = {}
-    if args.database_dir:
-        for db_id in set(data["db_id"]):
-            databases[db_id] = find_database(args.database_dir, db_id)
-
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForSeq2SeqLM.from_pretrained(args.model)
-    device = torch.device("cuda" if torch.cuda.is_available() else
-                          "mps" if torch.backends.mps.is_available() else "cpu")
-    model.to(device)
-    model.eval()
-    parameter_count = sum(parameter.numel() for parameter in model.parameters())
-    model_size_bytes = sum(
-        parameter.numel() * parameter.element_size()
-        for parameter in model.parameters()
-    )
-
-    predictions, references = [], []
-    durations = []
-    batch_size = max(1, args.batch_size)
-    for start in tqdm(range(0, len(data), batch_size), desc="Generating"):
-        rows = [data[i] for i in range(start, min(start + batch_size, len(data)))]
-        inputs = [
-            row_to_pair(row, schemas, args.schema_format)[0] for row in rows
-        ]
-        references.extend([row["query"] for row in rows])
-        encoded = tokenizer(inputs, return_tensors="pt", padding=True,
-                            truncation=True, max_length=args.max_input_length)
-        encoded = {k: v.to(device) for k, v in encoded.items()}
-        if device.type == "mps":
-            torch.mps.synchronize()
-        elif device.type == "cuda":
-            torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        with torch.no_grad():
-            generated = model.generate(**encoded, max_new_tokens=args.max_new_tokens)
-        if device.type == "mps":
-            torch.mps.synchronize()
-        elif device.type == "cuda":
-            torch.cuda.synchronize()
-        durations.append((time.perf_counter() - t0) / len(rows))
-        predictions.extend(tokenizer.batch_decode(generated, skip_special_tokens=True))
-
+def score_predictions(rows, predictions, databases=None, timeout=5.0):
+    """Score predictions against rows' reference SQL; return (metrics, per-example results)."""
+    references = [row["query"] for row in rows]
     exact = [normalize_sql(p) == normalize_sql(r) for p, r in zip(predictions, references)]
     valid = [bool(sqlparse.parse(p)) and bool(sqlparse.parse(p)[0].tokens) for p in predictions]
     execution_matches = []
@@ -103,18 +35,18 @@ def main():
     example_results = []
     for index, (prediction, reference) in enumerate(zip(predictions, references)):
         example_result = {
-            "question": data[index]["question"],
-            "db_id": data[index]["db_id"],
+            "question": rows[index]["question"],
+            "db_id": rows[index]["db_id"],
             "prediction": prediction,
             "reference": reference,
             "exact_match": exact[index],
             "parse_nonempty": valid[index],
         }
-        if args.database_dir:
-            database = databases[data[index]["db_id"]]
+        if databases:
+            database = databases[rows[index]["db_id"]]
             try:
                 prediction_rows = run_read_only_query(
-                    database, prediction, args.execution_timeout
+                    database, prediction, timeout
                 )
                 prediction_error = None
             except sqlite3.Error as exc:
@@ -123,7 +55,7 @@ def main():
                 prediction_execution_errors += 1
             try:
                 reference_rows = run_read_only_query(
-                    database, reference, args.execution_timeout
+                    database, reference, timeout
                 )
                 reference_error = None
             except sqlite3.Error as exc:
@@ -153,6 +85,117 @@ def main():
                 example_result["reference_execution_error"] = reference_error
         example_results.append(example_result)
 
+    metrics = {
+        "exact_match_accuracy": sum(exact) / max(1, len(exact)),
+        "sqlparse_nonempty_rate": sum(valid) / max(1, len(valid)),
+        "execution_accuracy": (
+            sum(execution_matches) / execution_denominator
+            if databases and execution_denominator else None
+        ),
+        "execution_matches": sum(execution_matches) if databases else None,
+        "execution_denominator": (
+            execution_denominator if databases else None
+        ),
+        "execution_mismatches": (
+            execution_mismatches if databases else None
+        ),
+        "prediction_execution_errors": (
+            prediction_execution_errors if databases else None
+        ),
+        "prediction_execution_errors_on_valid_references": (
+            prediction_execution_errors_on_valid_references
+            if databases else None
+        ),
+        "reference_execution_errors": (
+            reference_execution_errors if databases else None
+        ),
+    }
+    return metrics, example_results
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
+    parser.add_argument("--split", default="validation", choices=["train", "validation"])
+    parser.add_argument("--limit", type=int, default=200)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--max-input-length", type=int, default=512)
+    parser.add_argument("--max-new-tokens", type=int, default=256)
+    parser.add_argument(
+        "--schema-format", choices=["compact", "structured"], default="compact"
+    )
+    parser.add_argument("--output", default=None)
+    parser.add_argument(
+        "--database-dir",
+        default=None,
+        help="Spider database root (contains <db_id>/<db_id>.sqlite) for execution scoring",
+    )
+    parser.add_argument("--execution-timeout", type=float, default=5.0)
+    args = parser.parse_args()
+
+    data = load_spider()[args.split]
+    if args.limit:
+        data = data.select(range(min(args.limit, len(data))))
+    if args.execution_timeout <= 0:
+        parser.error("--execution-timeout must be positive")
+
+    schemas = load_schema_map(schema_format=args.schema_format)
+    databases = {}
+    if args.database_dir:
+        for db_id in set(data["db_id"]):
+            databases[db_id] = find_database(args.database_dir, db_id)
+
+    tokenizer, model, decoder_only = load_model(args.model)
+    if decoder_only:
+        tokenizer.padding_side = "left"
+    device = torch.device("cuda" if torch.cuda.is_available() else
+                          "mps" if torch.backends.mps.is_available() else "cpu")
+    model.to(device)
+    model.eval()
+    parameter_count = sum(parameter.numel() for parameter in model.parameters())
+    model_size_bytes = sum(
+        parameter.numel() * parameter.element_size()
+        for parameter in model.parameters()
+    )
+
+    predictions, references = [], []
+    durations = []
+    batch_size = max(1, args.batch_size)
+    for start in tqdm(range(0, len(data), batch_size), desc="Generating"):
+        rows = [data[i] for i in range(start, min(start + batch_size, len(data)))]
+        inputs = [
+            row_to_pair(row, schemas, args.schema_format)[0] for row in rows
+        ]
+        references.extend([row["query"] for row in rows])
+        encoded = tokenizer(inputs, return_tensors="pt", padding=True,
+                            truncation=True, max_length=args.max_input_length)
+        encoded = {k: v.to(device) for k, v in encoded.items()}
+        if device.type == "mps":
+            torch.mps.synchronize()
+        elif device.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        with torch.no_grad():
+            generated = model.generate(
+                **encoded, max_new_tokens=args.max_new_tokens, do_sample=False,
+                pad_token_id=tokenizer.pad_token_id,
+            )
+        if device.type == "mps":
+            torch.mps.synchronize()
+        elif device.type == "cuda":
+            torch.cuda.synchronize()
+        durations.append((time.perf_counter() - t0) / len(rows))
+        if decoder_only:
+            generated = generated[:, encoded["input_ids"].shape[1]:]
+        decoded = tokenizer.batch_decode(generated, skip_special_tokens=True)
+        if decoder_only:
+            # Spider SQL is one line; an untuned model keeps writing past it.
+            decoded = [text.strip().split("\n")[0] for text in decoded]
+        predictions.extend(decoded)
+
+    metrics, example_results = score_predictions(
+        data, predictions, databases or None, args.execution_timeout
+    )
     results = {
         "model": args.model,
         "parameter_count": parameter_count,
@@ -163,31 +206,9 @@ def main():
         "max_input_length": args.max_input_length,
         "max_new_tokens": args.max_new_tokens,
         "schema_format": args.schema_format,
-        "exact_match_accuracy": sum(exact) / max(1, len(exact)),
-        "sqlparse_nonempty_rate": sum(valid) / max(1, len(valid)),
         "mean_generation_seconds_per_example": sum(durations) / max(1, len(durations)),
         "schema_file_loaded": bool(schemas),
-        "execution_accuracy": (
-            sum(execution_matches) / execution_denominator
-            if args.database_dir and execution_denominator else None
-        ),
-        "execution_matches": sum(execution_matches) if args.database_dir else None,
-        "execution_denominator": (
-            execution_denominator if args.database_dir else None
-        ),
-        "execution_mismatches": (
-            execution_mismatches if args.database_dir else None
-        ),
-        "prediction_execution_errors": (
-            prediction_execution_errors if args.database_dir else None
-        ),
-        "prediction_execution_errors_on_valid_references": (
-            prediction_execution_errors_on_valid_references
-            if args.database_dir else None
-        ),
-        "reference_execution_errors": (
-            reference_execution_errors if args.database_dir else None
-        ),
+        **metrics,
         "database_dir": args.database_dir,
         "execution_comparison_method": (
             "SQLite result multiset; preserves row order when reference has ORDER BY"

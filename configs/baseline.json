@@ -1,9 +1,9 @@
 {
-  "model": "google-t5/t5-small",
+  "model": "Qwen/Qwen3.5-0.8B",
   "dataset": "xlangai/spider",
   "max_input_length": 512,
   "max_target_length": 256,
-  "learning_rate": 0.0003,
+  "learning_rate": 2e-05,
   "train_batch_size": 4,
   "eval_batch_size": 4,
   "epochs": 3,
