@@ -53,6 +53,15 @@ For a quick pipeline smoke test, use a subset instead:
 python -m src.train --model Qwen/Qwen3.5-0.8B --max-train 1000 --epochs 1
 ```
 
+To train LoRA adapters instead of all weights, pass a rank. LoRA needs a higher learning rate:
+
+```bash
+python -m src.train --model Qwen/Qwen3.5-0.8B --lora-rank 16 --learning-rate 2e-4 \
+  --epochs 1 --output-dir outputs/qwen3.5-0.8b-spider-lora
+```
+
+The adapter alone is saved under `adapter/`, and the merged model is saved in the output directory, so `src.evaluate` and `src.compare_models` work unchanged. On Spider, full fine-tuning had its lowest validation loss after the first epoch and overfit after that.
+
 Training saves all epoch checkpoints and restores the checkpoint with the lowest validation loss before writing the final model directory. `run_metadata.json` records the selected checkpoint and loss, training duration, device, model size, parameters, arguments, train metrics, and validation-loss history. To train on the complete shuffled training split, omit `--max-train` (or set it to `7000`); `--max-train 0` selects zero rows and is rejected. For the full-data comparison while monitoring the first 200 validation rows:
 
 ```bash

@@ -10,6 +10,7 @@ import time
 import numpy as np
 import torch
 from datasets import Dataset
+from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import (
     DataCollatorForSeq2Seq, EarlyStoppingCallback, Trainer, TrainingArguments,
     set_seed,
@@ -33,6 +34,7 @@ def main():
     parser.add_argument("--gradient-accumulation-steps", type=int, default=1)
     parser.add_argument("--learning-rate", type=float, default=2e-5)
     parser.add_argument("--early-stopping-patience", type=int, default=0)
+    parser.add_argument("--lora-rank", type=int, default=0, help="0 trains all weights")
     parser.add_argument(
         "--schema-format", choices=["compact", "structured"], default="compact"
     )
@@ -63,6 +65,14 @@ def main():
     print(f"Training examples: {len(train_rows)}; evaluation examples: {len(val_rows)}")
 
     tokenizer, model, decoder_only = load_model(args.model)
+    if args.lora_rank:
+        model = get_peft_model(model, LoraConfig(
+            r=args.lora_rank, lora_alpha=2 * args.lora_rank,
+            target_modules="all-linear",
+            task_type="CAUSAL_LM" if decoder_only else "SEQ_2_SEQ_LM",
+        ))
+        model.print_trainable_parameters()
+    trainable_parameter_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
     def tokenize_rows(rows):
         inputs, targets = [], []
@@ -110,7 +120,6 @@ def main():
         save_strategy="epoch",
         eval_strategy="epoch",
         save_total_limit=3,
-        load_best_model_at_end=True,
         metric_for_best_model="eval_loss",
         greater_is_better=False,
         fp16=torch.cuda.is_available() and not decoder_only,
@@ -136,6 +145,16 @@ def main():
         resume_from_checkpoint=args.resume_from_checkpoint
     )
     training_seconds = time.perf_counter() - started
+    best_checkpoint = trainer.state.best_model_checkpoint
+    adapter_dir = os.path.join(args.output_dir, "adapter")
+    if args.lora_rank:
+        if best_checkpoint:
+            trainer.model = PeftModel.from_pretrained(load_model(args.model)[1], best_checkpoint)
+        trainer.model.save_pretrained(adapter_dir)
+        trainer.model = trainer.model.merge_and_unload()
+    elif best_checkpoint:
+        # Trainer's built-in best-model reload mismatches Qwen3.5 checkpoint key names.
+        _, trainer.model, _ = load_model(best_checkpoint)
     trainer.save_model(args.output_dir)
     tokenizer.save_pretrained(args.output_dir)
     model_size_bytes = sum(
@@ -154,6 +173,7 @@ def main():
         "gradient_accumulation_steps": args.gradient_accumulation_steps,
         "learning_rate": args.learning_rate,
         "early_stopping_patience": args.early_stopping_patience,
+        "lora_rank": args.lora_rank,
         "schema_format": args.schema_format,
         "seed": args.seed,
         "max_input_length": args.max_input_length,
@@ -164,7 +184,11 @@ def main():
             record for record in trainer.state.log_history if "eval_loss" in record
         ],
         "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
+        "trainable_parameter_count": trainable_parameter_count,
         "saved_model_size_bytes": model_size_bytes,
+        "adapter_size_bytes": sum(
+            os.path.getsize(os.path.join(adapter_dir, f)) for f in os.listdir(adapter_dir)
+        ) if args.lora_rank else None,
         "device": device,
         "platform": platform.platform(),
         "python_version": platform.python_version(),
