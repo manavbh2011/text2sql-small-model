@@ -121,8 +121,10 @@ def main():
     )
 
     prefix = "" if args.benchmark == "spider" else f"{args.benchmark}_"
+    suffix = "" if args.schema_format == "compact" else f"_{args.schema_format}"
     output = Path(
-        args.output or f"results/{prefix}{args.model}_{args.effort}_{args.split}.json"
+        args.output
+        or f"results/{prefix}{args.model}_{args.effort}_{args.split}{suffix}.json"
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     # Each response is appended as it arrives so a rerun resumes instead of paying again.
