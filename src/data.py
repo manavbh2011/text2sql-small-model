@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import warnings
 from functools import lru_cache
 from typing import Any
@@ -51,10 +52,22 @@ def load_schema_records(path: str = TABLES_PATH) -> dict[str, dict[str, Any]]:
     return {record["db_id"]: record for record in records}
 
 
+def quote_identifier(name: str) -> str:
+    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) else f"`{name}`"
+
+
 def format_schema(record: dict[str, Any], schema_format: str = "compact") -> str:
     """Format a Spider schema with compact or key/foreign-key structure."""
-    table_names = record.get("table_names_original", record.get("table_names", []))
-    column_names = record.get("column_names_original", record.get("column_names", []))
+    table_names = [
+        quote_identifier(name)
+        for name in record.get("table_names_original", record.get("table_names", []))
+    ]
+    column_names = [
+        (table_index, quote_identifier(name))
+        for table_index, name in record.get(
+            "column_names_original", record.get("column_names", [])
+        )
+    ]
     columns_by_table: dict[int, list[tuple[int, str]]] = {
         index: [] for index in range(len(table_names))
     }

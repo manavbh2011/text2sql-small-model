@@ -55,6 +55,15 @@ class PromptTests(unittest.TestCase):
         self.assertIn("child (id [PK], parent_id)", formatted)
         self.assertIn("Foreign keys: child.parent_id -> parent.id", formatted)
 
+    def test_names_that_need_quoting_are_backticked(self):
+        record = {
+            "table_names_original": ["Air Carriers", "lab"],
+            "column_names_original": [[-1, "*"], [0, "Code"], [1, "T-BIL"], [1, "1st_value"]],
+        }
+        self.assertEqual(
+            format_schema(record), "`Air Carriers` (Code); lab (`T-BIL`, `1st_value`)"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
