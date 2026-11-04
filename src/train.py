@@ -74,6 +74,18 @@ def main():
         model.print_trainable_parameters()
     trainable_parameter_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
+    prompts = [row_to_pair(row, schema_map, args.schema_format)[0] for row in train_rows]
+    keep = [
+        index for index, ids in enumerate(tokenizer(prompts)["input_ids"])
+        if len(ids) <= args.max_input_length
+    ]
+    dropped_long_examples = len(train_rows) - len(keep)
+    train_rows = train_rows.select(keep)
+    print(f"Dropped {dropped_long_examples} training examples longer than "
+          f"{args.max_input_length} tokens")
+    if len(train_rows) == 0:
+        parser.error("every training example exceeds --max-input-length")
+
     def tokenize_rows(rows):
         inputs, targets = [], []
         for row in rows:
@@ -167,6 +179,7 @@ def main():
         "benchmark": args.benchmark,
         "output_dir": args.output_dir,
         "training_examples": len(train_rows),
+        "dropped_long_training_examples": dropped_long_examples,
         "evaluation_examples": len(val_rows),
         "epochs": args.epochs,
         "batch_size": args.batch_size,
