@@ -9,14 +9,14 @@ import random
 import time
 import numpy as np
 import torch
-from datasets import Dataset
+from datasets import Dataset, concatenate_datasets
 from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import (
     DataCollatorForSeq2Seq, EarlyStoppingCallback, Trainer, TrainingArguments,
     set_seed,
 )
 from src.data import (
-    BENCHMARKS, TABLES_PATHS, load_benchmark, load_model, load_schema_map,
+    BENCHMARKS, SCHEMA_FORMATS, TABLES_PATHS, load_benchmark, load_model, load_schema_map,
     row_to_pair,
 )
 
@@ -36,8 +36,13 @@ def main():
     parser.add_argument("--early-stopping-patience", type=int, default=0)
     parser.add_argument("--lora-rank", type=int, default=0, help="0 trains all weights")
     parser.add_argument(
-        "--schema-format", choices=["compact", "structured"], default="compact"
+        "--schema-format", choices=SCHEMA_FORMATS, default="compact"
     )
+    parser.add_argument(
+        "--extra-train", nargs=2, metavar=("ROWS_JSON", "TABLES_JSON"),
+        help="extra training rows (db_id, question, evidence, query, difficulty) and their schemas",
+    )
+    parser.add_argument("--gradient-checkpointing", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-input-length", type=int, default=512)
     parser.add_argument("--max-target-length", type=int, default=256)
@@ -50,7 +55,14 @@ def main():
 
     raw = load_benchmark(args.benchmark)
     schema_map = load_schema_map(TABLES_PATHS[args.benchmark], args.schema_format)
-    train_rows = raw["train"].shuffle(seed=args.seed)
+    train_rows = raw["train"]
+    if args.extra_train:
+        rows_path, tables_path = args.extra_train
+        with open(rows_path, encoding="utf-8") as f:
+            extra_rows = Dataset.from_list(json.load(f)).cast(train_rows.features)
+        train_rows = concatenate_datasets([train_rows, extra_rows])
+        schema_map = {**load_schema_map(tables_path, args.schema_format), **schema_map}
+    train_rows = train_rows.shuffle(seed=args.seed)
     val_rows = raw["validation"]
     if args.max_train is not None:
         train_rows = train_rows.select(range(min(args.max_train, len(train_rows))))
@@ -137,6 +149,8 @@ def main():
         fp16=torch.cuda.is_available() and not decoder_only,
         report_to="none",
         seed=args.seed,
+        gradient_checkpointing=args.gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
     )
     callbacks = (
         [EarlyStoppingCallback(early_stopping_patience=args.early_stopping_patience)]
@@ -177,6 +191,7 @@ def main():
     run_metadata = {
         "model": args.model,
         "benchmark": args.benchmark,
+        "extra_train": args.extra_train,
         "output_dir": args.output_dir,
         "training_examples": len(train_rows),
         "dropped_long_training_examples": dropped_long_examples,

@@ -58,10 +58,26 @@ class PromptTests(unittest.TestCase):
     def test_names_that_need_quoting_are_backticked(self):
         record = {
             "table_names_original": ["Air Carriers", "lab"],
-            "column_names_original": [[-1, "*"], [0, "Code"], [1, "T-BIL"], [1, "1st_value"]],
+            "column_names_original": [
+                [-1, "*"], [0, "Code"], [1, "T-BIL"], [1, "1st_value"], [1, "order"], [1, "type"],
+            ],
         }
         self.assertEqual(
-            format_schema(record), "`Air Carriers` (Code); lab (`T-BIL`, `1st_value`)"
+            format_schema(record),
+            "`Air Carriers` (Code); lab (`T-BIL`, `1st_value`, `order`, type)",
+        )
+
+    def test_values_format_adds_types_and_example_values(self):
+        record = {
+            "table_names_original": ["patient"],
+            "column_names_original": [[-1, "*"], [0, "id"], [0, "notes"], [0, "scan"]],
+            "column_types": ["text", "integer", "text", "blob"],
+            "primary_keys": [1],
+        }
+        values = [[], [1, 2], ["x" * 40, "ok"], []]
+        self.assertEqual(
+            format_schema(record, "values", values),
+            f"patient (id [PK] integer (1, 2), notes text ('{'x' * 30}...', 'ok'), scan blob)",
         )
 
 

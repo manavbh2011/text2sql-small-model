@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from src.data import BENCHMARKS
+from src.data import BENCHMARKS, SCHEMA_FORMATS
 from src.format_spider_official_eval import read_examples, write_official_files
 
 
@@ -83,7 +83,7 @@ def main() -> None:
     parser.add_argument("--max-input-length", type=int, default=512)
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument(
-        "--schema-format", choices=["compact", "structured"], default="compact"
+        "--schema-format", choices=SCHEMA_FORMATS, default="compact"
     )
     parser.add_argument("--database-dir", type=Path)
     parser.add_argument(

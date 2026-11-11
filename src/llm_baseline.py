@@ -12,7 +12,7 @@ import anthropic
 from tqdm import tqdm
 
 from src.data import (
-    BENCHMARKS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_schema_map,
+    BENCHMARKS, SCHEMA_FORMATS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_schema_map,
     row_to_pair,
 )
 from src.evaluate import score_predictions
@@ -95,7 +95,7 @@ def main():
         help="Number of examples; 0 runs the full split (paid API calls)",
     )
     parser.add_argument(
-        "--schema-format", choices=["compact", "structured"], default="compact"
+        "--schema-format", choices=SCHEMA_FORMATS, default="compact"
     )
     parser.add_argument("--database-dir", default=None)
     parser.add_argument(

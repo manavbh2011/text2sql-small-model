@@ -12,7 +12,7 @@ import sqlparse
 import torch
 from tqdm import tqdm
 from src.data import (
-    BENCHMARKS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_model,
+    BENCHMARKS, SCHEMA_FORMATS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_model,
     load_schema_map, row_to_pair,
 )
 from src.execution import execution_outcome, find_database, run_read_only_query
@@ -137,7 +137,7 @@ def main():
     parser.add_argument("--max-input-length", type=int, default=512)
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument(
-        "--schema-format", choices=["compact", "structured"], default="compact"
+        "--schema-format", choices=SCHEMA_FORMATS, default="compact"
     )
     parser.add_argument("--output", default=None)
     parser.add_argument(
@@ -198,7 +198,7 @@ def main():
         with torch.no_grad():
             generated = model.generate(
                 **encoded, max_new_tokens=args.max_new_tokens, do_sample=False,
-                pad_token_id=tokenizer.pad_token_id,
+                pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
             )
         if device.type == "mps":
             torch.mps.synchronize()

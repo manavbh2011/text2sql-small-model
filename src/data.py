@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import warnings
 from functools import lru_cache
 from typing import Any
@@ -18,6 +19,7 @@ DATASET_NAME = os.environ.get("TEXT2SQL_DATASET", "xlangai/spider")
 TABLES_PATH = os.environ.get("SPIDER_TABLES_PATH", "data/raw/tables.json")
 BIRD_DIR = "data/raw/bird"
 BENCHMARKS = ("spider", "bird")
+SCHEMA_FORMATS = ("compact", "structured", "values")
 TABLES_PATHS = {"spider": TABLES_PATH, "bird": f"{BIRD_DIR}/tables.json"}
 DATABASE_DIRS = {"spider": "data/raw/spider/database", "bird": f"{BIRD_DIR}/dev_databases"}
 # BIRD's official evaluator allows 30 seconds per query; its databases are much larger.
@@ -52,12 +54,31 @@ def load_schema_records(path: str = TABLES_PATH) -> dict[str, dict[str, Any]]:
     return {record["db_id"]: record for record in records}
 
 
+_SQLITE = sqlite3.connect(":memory:", check_same_thread=False)
+
+
 def quote_identifier(name: str) -> str:
-    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) else f"`{name}`"
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        try:
+            _SQLITE.execute(f"SELECT 1 AS {name}")
+            return name
+        except sqlite3.Error:
+            pass
+    return f"`{name}`"
 
 
-def format_schema(record: dict[str, Any], schema_format: str = "compact") -> str:
-    """Format a Spider schema with compact or key/foreign-key structure."""
+def format_value(value: Any) -> str:
+    if isinstance(value, str):
+        value = value if len(value) <= 30 else value[:30] + "..."
+        return "'" + value.replace("\n", " ") + "'"
+    return str(value)
+
+
+def format_schema(
+    record: dict[str, Any], schema_format: str = "compact",
+    column_values: list[list[Any]] | None = None,
+) -> str:
+    """Format a Spider-style schema as compact names, keys, or keys plus types and example values."""
     table_names = [
         quote_identifier(name)
         for name in record.get("table_names_original", record.get("table_names", []))
@@ -84,8 +105,9 @@ def format_schema(record: dict[str, Any], schema_format: str = "compact") -> str
             f"{table_name} ({', '.join(name for _, name in columns_by_table[index])})"
             for index, table_name in enumerate(table_names)
         )
-    if schema_format != "structured":
+    if schema_format not in SCHEMA_FORMATS:
         raise ValueError(f"Unknown schema format: {schema_format}")
+    column_types = record.get("column_types", [])
 
     primary_keys = {
         column
@@ -94,10 +116,15 @@ def format_schema(record: dict[str, Any], schema_format: str = "compact") -> str
     }
     table_parts = []
     for index, table_name in enumerate(table_names):
-        columns = [
-            f"{name} [PK]" if column_index in primary_keys else name
-            for column_index, name in columns_by_table[index]
-        ]
+        columns = []
+        for column_index, name in columns_by_table[index]:
+            column = f"{name} [PK]" if column_index in primary_keys else name
+            if schema_format == "values":
+                column += f" {column_types[column_index].lower()}"
+                examples = (column_values or [])[column_index:column_index + 1]
+                if examples and examples[0]:
+                    column += " (" + ", ".join(map(format_value, examples[0])) + ")"
+            columns.append(column)
         table_parts.append(f"{table_name} ({', '.join(columns)})")
 
     foreign_keys = [
@@ -116,10 +143,18 @@ def load_schema_map(
     path: str = TABLES_PATH, schema_format: str = "compact"
 ) -> dict[str, str]:
     """Return db_id -> formatted schema, or {} if unavailable."""
+    values = {}
+    if schema_format == "values":
+        with open(values_path(path), encoding="utf-8") as f:
+            values = json.load(f)
     return {
-        db_id: format_schema(record, schema_format)
+        db_id: format_schema(record, schema_format, values.get(db_id))
         for db_id, record in load_schema_records(path).items()
     }
+
+
+def values_path(tables_path: str) -> str:
+    return os.path.splitext(tables_path)[0] + "_values.json"
 
 
 def load_model(name: str):
@@ -172,7 +207,8 @@ def format_input(
         question_lines += f"Evidence: {evidence}\n"
     schema = schema_map.get(db_id)
     if schema:
-        schema_label = "Schema" if schema_format == "compact" else "Structured schema"
+        schema_label = {"compact": "Schema", "structured": "Structured schema",
+                        "values": "Schema with types and example values"}[schema_format]
         return (
             "text-to-sql: Generate a SQL query for the English question using "
             "the database schema. Return only the SQL query.\n"

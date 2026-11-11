@@ -8,3 +8,4 @@ tqdm>=4.66
 nltk>=3.8
 anthropic>=2.3
 peft>=0.13
+ijson>=3.2
