@@ -12,8 +12,8 @@ import sqlparse
 import torch
 from tqdm import tqdm
 from src.data import (
-    BENCHMARKS, SCHEMA_FORMATS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_model,
-    load_schema_map, row_to_pair,
+    BENCHMARKS, SCHEMA_FORMATS, EXECUTION_TIMEOUTS, TABLES_PATHS, final_sql, load_benchmark,
+    load_model, load_schema_map, row_to_pair,
 )
 from src.execution import execution_outcome, find_database, run_read_only_query
 
@@ -141,6 +141,10 @@ def main():
     )
     parser.add_argument("--output", default=None)
     parser.add_argument(
+        "--cot", action="store_true",
+        help="model writes step-by-step reasoning; score the SQL in its last ```sql block",
+    )
+    parser.add_argument(
         "--database-dir",
         default=None,
         help="Spider database root (contains <db_id>/<db_id>.sqlite) for execution scoring",
@@ -178,7 +182,7 @@ def main():
         for parameter in model.parameters()
     )
 
-    predictions, references = [], []
+    predictions, references, raw_outputs = [], [], []
     durations = []
     batch_size = max(1, args.batch_size)
     for start in tqdm(range(0, len(data), batch_size), desc="Generating"):
@@ -208,7 +212,10 @@ def main():
         if decoder_only:
             generated = generated[:, encoded["input_ids"].shape[1]:]
         decoded = tokenizer.batch_decode(generated, skip_special_tokens=True)
-        if decoder_only:
+        raw_outputs.extend(decoded)
+        if args.cot:
+            decoded = [final_sql(text) for text in decoded]
+        elif decoder_only:
             # Spider SQL is one line; an untuned model keeps writing past it.
             decoded = [text.strip().split("\n")[0] for text in decoded]
         predictions.extend(decoded)
@@ -216,6 +223,9 @@ def main():
     metrics, example_results = score_predictions(
         data, predictions, databases or None, args.execution_timeout
     )
+    if args.cot:
+        for example, raw in zip(example_results, raw_outputs):
+            example["raw_output"] = raw
     results = {
         "model": args.model,
         "benchmark": args.benchmark,
@@ -227,6 +237,7 @@ def main():
         "max_input_length": args.max_input_length,
         "max_new_tokens": args.max_new_tokens,
         "schema_format": args.schema_format,
+        "cot": args.cot,
         "mean_generation_seconds_per_example": sum(durations) / max(1, len(durations)),
         "schema_file_loaded": bool(schemas),
         **metrics,

@@ -42,6 +42,11 @@ def main():
         "--extra-train", nargs=2, metavar=("ROWS_JSON", "TABLES_JSON"),
         help="extra training rows (db_id, question, evidence, query, difficulty) and their schemas",
     )
+    parser.add_argument(
+        "--cot-train", metavar="ROWS_JSON",
+        help="train on step-by-step answers: these rows (BIRD format plus cot) replace the "
+             "benchmark train split; --extra-train rows then also need a cot field",
+    )
     parser.add_argument("--gradient-checkpointing", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-input-length", type=int, default=512)
@@ -56,6 +61,13 @@ def main():
     raw = load_benchmark(args.benchmark)
     schema_map = load_schema_map(TABLES_PATHS[args.benchmark], args.schema_format)
     train_rows = raw["train"]
+    if args.cot_train:
+        with open(args.cot_train, encoding="utf-8") as f:
+            train_rows = Dataset.from_list([
+                {"db_id": r["db_id"], "question": r["question"], "evidence": r.get("evidence", ""),
+                 "query": r["SQL"], "difficulty": r.get("difficulty", ""), "cot": r["cot"]}
+                for r in json.load(f)
+            ])
     if args.extra_train:
         rows_path, tables_path = args.extra_train
         with open(rows_path, encoding="utf-8") as f:
@@ -86,24 +98,29 @@ def main():
         model.print_trainable_parameters()
     trainable_parameter_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
+    def target(row):
+        return row["cot"] if args.cot_train else row["query"]
+
     prompts = [row_to_pair(row, schema_map, args.schema_format)[0] for row in train_rows]
+    answers = [" " + target(row) for row in train_rows]
     keep = [
-        index for index, ids in enumerate(tokenizer(prompts)["input_ids"])
-        if len(ids) <= args.max_input_length
+        index for index, (prompt_ids, answer_ids) in enumerate(zip(
+            tokenizer(prompts)["input_ids"], tokenizer(answers)["input_ids"]
+        ))
+        if len(prompt_ids) <= args.max_input_length and len(answer_ids) < args.max_target_length
     ]
     dropped_long_examples = len(train_rows) - len(keep)
     train_rows = train_rows.select(keep)
-    print(f"Dropped {dropped_long_examples} training examples longer than "
-          f"{args.max_input_length} tokens")
+    print(f"Dropped {dropped_long_examples} training examples with a prompt over "
+          f"{args.max_input_length} or an answer over {args.max_target_length} tokens")
     if len(train_rows) == 0:
         parser.error("every training example exceeds --max-input-length")
 
-    def tokenize_rows(rows):
+    def tokenize_rows(rows, use_target=target):
         inputs, targets = [], []
         for row in rows:
-            source, target = row_to_pair(row, schema_map, args.schema_format)
-            inputs.append(source)
-            targets.append(target)
+            inputs.append(row_to_pair(row, schema_map, args.schema_format)[0])
+            targets.append(use_target(row))
         encoded = tokenizer(inputs, max_length=args.max_input_length,
                             truncation=True)
         if not decoder_only:
@@ -126,7 +143,7 @@ def main():
         })
 
     train_ds = tokenize_rows(train_rows)
-    eval_ds = tokenize_rows(val_rows)
+    eval_ds = None if args.cot_train else tokenize_rows(val_rows, lambda row: row["query"])
     collator = DataCollatorForSeq2Seq(tokenizer=tokenizer, model=model)
     device = "cuda" if torch.cuda.is_available() else (
         "mps" if torch.backends.mps.is_available() else "cpu"
@@ -142,7 +159,7 @@ def main():
         weight_decay=0.01,
         logging_steps=25,
         save_strategy="epoch",
-        eval_strategy="epoch",
+        eval_strategy="no" if args.cot_train else "epoch",
         save_total_limit=3,
         metric_for_best_model="eval_loss",
         greater_is_better=False,
@@ -192,6 +209,7 @@ def main():
         "model": args.model,
         "benchmark": args.benchmark,
         "extra_train": args.extra_train,
+        "cot_train": args.cot_train,
         "output_dir": args.output_dir,
         "training_examples": len(train_rows),
         "dropped_long_training_examples": dropped_long_examples,

@@ -1,5 +1,6 @@
 import unittest
 
+from src.data import final_sql
 from src.data import format_input
 from src.data import format_schema
 
@@ -79,6 +80,11 @@ class PromptTests(unittest.TestCase):
             format_schema(record, "values", values),
             f"patient (id [PK] integer (1, 2), notes text ('{'x' * 30}...', 'ok'), scan blob)",
         )
+
+    def test_final_sql_takes_last_sql_block(self):
+        answer = "1. Find the table.\n```sql\nSELECT 1\n```\nFinal:\n```sql\nSELECT 2\n```"
+        self.assertEqual(final_sql(answer), "SELECT 2")
+        self.assertEqual(final_sql("no block here"), "")
 
 
 if __name__ == "__main__":

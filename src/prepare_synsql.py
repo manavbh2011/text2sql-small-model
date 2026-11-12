@@ -37,6 +37,7 @@ def main():
                 "evidence": item.get("external_knowledge") or "",
                 "query": item["sql"],
                 "difficulty": item.get("sql_complexity", ""),
+                "cot": item.get("cot") or "",
             }
             seen += 1
             if len(sample) < args.size:

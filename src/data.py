@@ -226,6 +226,12 @@ def format_input(
     )
 
 
+def final_sql(text: str) -> str:
+    """The last ```sql block of a step-by-step answer, or "" if it has none."""
+    blocks = re.findall(r"```sql\s*(.*?)```", text, re.S)
+    return blocks[-1].strip() if blocks else ""
+
+
 def row_to_pair(
     row: dict[str, Any],
     schema_map: dict[str, str],
