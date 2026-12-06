@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.88)
     parser.add_argument("--dtype", default="bfloat16", help="float16 on GPUs without bf16 (Turing)")
     parser.add_argument("--tensor-parallel-size", type=int, default=1)
+    parser.add_argument("--enforce-eager", action="store_true", help="skip CUDA graphs to save memory")
     args = parser.parse_args()
 
     from transformers import AutoTokenizer
@@ -73,7 +74,8 @@ def main():
     options = dict(model=args.model, dtype=args.dtype, max_model_len=args.max_model_len,
                    gpu_memory_utilization=args.gpu_memory_utilization, enable_prefix_caching=True,
                    generation_config="vllm", tensor_parallel_size=args.tensor_parallel_size,
-                   max_num_seqs=128)  # Qwen3.5 linear-attention cache limits concurrent sequences
+                   max_num_seqs=128,  # Qwen3.5 linear-attention cache limits concurrent sequences
+                   enforce_eager=args.enforce_eager)
     try:
         llm = LLM(**options, language_model_only=True)
     except TypeError:
