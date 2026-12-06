@@ -72,8 +72,8 @@ class RepairResult:
 def _parse(sql: str) -> exp.Expression | None:
     try:
         tree = sqlglot.parse_one(sql, read=DIALECT)
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, ValueError):
-        return None
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, ValueError, RecursionError):
+        return None  # RecursionError: degenerate, deeply nested model output
     return tree
 
 
@@ -293,6 +293,14 @@ def repair_sql(sql: str, schema: Schema, database: Path, timeout_seconds: float 
     """
     repairs: list[str] = []
     rows, error = _execute(sql, database, timeout_seconds)
+    try:
+        return _repair(sql, schema, database, timeout_seconds, columns, values, rows, error)
+    except RecursionError:
+        return RepairResult(sql, [], rows, error)  # too deeply nested to analyse; keep as is
+
+
+def _repair(sql, schema, database, timeout_seconds, columns, values, rows, error) -> RepairResult:
+    repairs: list[str] = []
     if columns and error and "no such column" in error:
         fixed = repair_columns(sql, schema)
         if fixed.repairs:
