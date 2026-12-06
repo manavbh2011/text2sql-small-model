@@ -16,8 +16,8 @@ R=$ROOT/results
 V=$ROOT/models/verifier
 python cluster/merge_votes.py $R/train_vote8.json $(ls $R/shards/train_vote8_part*.json | sort)
 python -m src.verifier data --vote $R/train_vote8.json --output $R/verifier_data
-# Training must end by 11:45 EST so scoring and evaluation finish well before the 2:30pm cutoff.
-LEFT=$(( ( $(date -d "11:45" +%s) - $(date +%s) ) / 60 ))
+# Training must end by 12:10 EST so scoring and evaluation finish well before the 2:30pm cutoff.
+LEFT=$(( ( $(date -d "12:10" +%s) - $(date +%s) ) / 60 ))
 MAXMIN=$(( LEFT < 150 ? LEFT : 150 ))
 echo "training time limit: $MAXMIN minutes"
 [ "$MAXMIN" -gt 10 ] || { echo "too late to train the verifier"; exit 1; }
