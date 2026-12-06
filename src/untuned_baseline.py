@@ -47,6 +47,8 @@ def main():
     parser.add_argument("--max-model-len", type=int, default=6144)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.88)
+    parser.add_argument("--dtype", default="bfloat16", help="float16 on GPUs without bf16 (Turing)")
+    parser.add_argument("--tensor-parallel-size", type=int, default=1)
     args = parser.parse_args()
 
     from transformers import AutoTokenizer
@@ -68,9 +70,9 @@ def main():
             truncated += 1
             ids = ids[:limit]
         prompts.append(TokensPrompt(prompt_token_ids=ids))
-    options = dict(model=args.model, dtype="bfloat16", max_model_len=args.max_model_len,
+    options = dict(model=args.model, dtype=args.dtype, max_model_len=args.max_model_len,
                    gpu_memory_utilization=args.gpu_memory_utilization, enable_prefix_caching=True,
-                   generation_config="vllm")
+                   generation_config="vllm", tensor_parallel_size=args.tensor_parallel_size)
     try:
         llm = LLM(**options, language_model_only=True)
     except TypeError:

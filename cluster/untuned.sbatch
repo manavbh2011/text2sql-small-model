@@ -14,6 +14,6 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 python -c "from huggingface_hub import snapshot_download as d; print(d('$1'))" 2>&1 | tail -1
 export HF_HUB_OFFLINE=1
 R=$ROOT/results/bird_untuned_$2_validation.json
-python -m src.untuned_baseline --model $1 --output $R 2>&1 | grep -vE "it/s\]|INFO|WARNING" | tail -40
+python -m src.untuned_baseline --model $1 --output $R --dtype ${3:-bfloat16} --tensor-parallel-size ${4:-1} 2>&1 | grep -vE "it/s\]|INFO|WARNING" | tail -40
 bash cluster/official.sh $R
 echo UNTUNED_DONE
