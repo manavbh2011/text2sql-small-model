@@ -218,14 +218,20 @@ def accuracy(vote, scores, weight, nonempty, keep=None):
 
 
 def cmd_select(args):
-    train_vote, train_scores = _load(args.train_vote), _load(args.train_scores)["scores"]
-    rows = _rows(train_vote, "train")
-    keep = lambda i: held_out(rows[i]["db_id"])  # noqa: E731
-    table = {w: accuracy(train_vote, train_scores, w, True, keep)[0] for w in WEIGHTS}
-    plain = accuracy(train_vote, {}, 1.0, True, keep)[0]
-    weight = max(WEIGHTS, key=lambda w: (table[w], -w))
-    print(f"held-out train databases: vote+non-empty {plain:.4f}; verifier by weight " +
-          ", ".join(f"{w}: {a:.4f}" for w, a in table.items()) + f" -> weight {weight}")
+    table, plain = None, None
+    if args.weight is not None:
+        weight = args.weight  # e.g. 0.5, the weight chosen on held-out training databases
+    else:
+        if not (args.train_vote and args.train_scores):
+            raise SystemExit("give --weight, or --train-vote and --train-scores to choose it")
+        train_vote, train_scores = _load(args.train_vote), _load(args.train_scores)["scores"]
+        rows = _rows(train_vote, "train")
+        keep = lambda i: held_out(rows[i]["db_id"])  # noqa: E731
+        table = {w: accuracy(train_vote, train_scores, w, True, keep)[0] for w in WEIGHTS}
+        plain = accuracy(train_vote, {}, 1.0, True, keep)[0]
+        weight = max(WEIGHTS, key=lambda w: (table[w], -w))
+        print(f"held-out train databases: vote+non-empty {plain:.4f}; verifier by weight " +
+              ", ".join(f"{w}: {a:.4f}" for w, a in table.items()) + f" -> weight {weight}")
 
     dev_vote, dev_scores = _load(args.dev_vote), _load(args.dev_scores)["scores"]
     predictions = []
@@ -283,8 +289,10 @@ def main():
     s.set_defaults(func=cmd_score)
 
     p = sub.add_parser("select")
-    p.add_argument("--train-vote", required=True)
-    p.add_argument("--train-scores", required=True)
+    p.add_argument("--train-vote", help="train-split vote output, to choose the weight")
+    p.add_argument("--train-scores", help="verifier scores on held-out train databases")
+    p.add_argument("--weight", type=float, default=None,
+                   help="use this weight instead of choosing it (the reported system used 0.5)")
     p.add_argument("--dev-vote", required=True)
     p.add_argument("--dev-scores", required=True)
     p.add_argument("--output", required=True)
