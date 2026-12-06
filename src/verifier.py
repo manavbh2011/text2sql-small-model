@@ -41,6 +41,12 @@ def verifier_prompt(row, schemas, schema_format: str, group: dict) -> str:
             "Does this SQL correctly answer the question? Answer:")
 
 
+def _rows(vote, split):
+    """The question row of each vote example (merged shard outputs carry "row_index")."""
+    rows = load_benchmark("bird")[split]
+    return [rows[example.get("row_index", i)] for i, example in enumerate(vote["examples"])]
+
+
 def _load(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
@@ -48,7 +54,7 @@ def _load(path):
 
 def cmd_data(args):
     vote = _load(args.vote)
-    rows = list(load_benchmark("bird")["train"])
+    rows = _rows(vote, "train")
     schemas = load_schema_map(TABLES_PATHS["bird"], args.schema_format)
     train, held = [], []
     for row, example in zip(rows, vote["examples"]):
@@ -156,7 +162,7 @@ def cmd_score(args):
     model.to("cuda").eval()
     yes_id, no_id = _answer_ids(tokenizer)
     vote = _load(args.vote)
-    rows = list(load_benchmark("bird")[args.split])
+    rows = _rows(vote, args.split)
     schemas = load_schema_map(TABLES_PATHS["bird"], args.schema_format)
     jobs = []  # (example index, group index, prompt)
     for i, (row, example) in enumerate(zip(rows, vote["examples"])):
@@ -213,7 +219,7 @@ def accuracy(vote, scores, weight, nonempty, keep=None):
 
 def cmd_select(args):
     train_vote, train_scores = _load(args.train_vote), _load(args.train_scores)["scores"]
-    rows = list(load_benchmark("bird")["train"])
+    rows = _rows(train_vote, "train")
     keep = lambda i: held_out(rows[i]["db_id"])  # noqa: E731
     table = {w: accuracy(train_vote, train_scores, w, True, keep)[0] for w in WEIGHTS}
     plain = accuracy(train_vote, {}, 1.0, True, keep)[0]

@@ -7,7 +7,7 @@
 #SBATCH --mem=64000
 #SBATCH -t 04:00:00
 #SBATCH -o /bigtemp/hmn2av/text2sql-nathan/logs/verifier_%j.out
-# Step 7: merge train vote shards, build verifier data, train with a deadline, score, select, evaluate.
+# Step 7: merge the train vote shards finished by now, build verifier data, train with a deadline, score, select, evaluate.
 set -euo pipefail
 source /bigtemp/hmn2av/text2sql-nathan/code/cluster/env.sh
 export HF_HUB_OFFLINE=1
@@ -24,9 +24,19 @@ echo "training time limit: $MAXMIN minutes"
 python -m src.verifier train --model $ROOT/models/bird-values-synsql30k --data $R/verifier_data.train.jsonl \
     --output $V --max-minutes $MAXMIN 2>&1 | grep -vE "it/s\]|falling back"
 python -m src.verifier score --model $V --vote $R/train_vote8.json --split train --output $R/verifier_scores_train_heldout.json
-python -m src.verifier score --model $V --vote $R/bird_vote16_rne_validation.json --split validation --output $R/verifier_scores_dev.json
+# The dev vote with repairs + non-empty rule comes from whichever of two jobs finishes first.
+DEV=""
+for i in $(seq 1 90); do
+  for f in $R/bird_vote16_rne_validation.json $R/bird_vote16_repair_nonempty_validation.json; do
+    [ -z "$DEV" ] && [ -s $f ] && python -c "import json; json.load(open('$f'))" 2>/dev/null && DEV=$f
+  done
+  [ -n "$DEV" ] && break; sleep 60
+done
+[ -n "$DEV" ] || { echo "dev vote not available"; exit 1; }
+echo "dev vote: $DEV"
+python -m src.verifier score --model $V --vote $DEV --split validation --output $R/verifier_scores_dev.json
 python -m src.verifier select --train-vote $R/train_vote8.json --train-scores $R/verifier_scores_train_heldout.json \
-    --dev-vote $R/bird_vote16_rne_validation.json --dev-scores $R/verifier_scores_dev.json \
+    --dev-vote $DEV --dev-scores $R/verifier_scores_dev.json \
     --output $R/bird_vote16_repair_verifier_validation.json | grep -vE '"examples"'
 bash cluster/official.sh $R/bird_vote16_repair_verifier_validation.json
 echo VERIFIER_DONE
