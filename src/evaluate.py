@@ -13,7 +13,7 @@ import torch
 from tqdm import tqdm
 from src.data import (
     BENCHMARKS, SCHEMA_FORMATS, EXECUTION_TIMEOUTS, TABLES_PATHS, load_benchmark, load_model,
-    load_schema_map, row_to_pair,
+    load_schema_map, load_schema_records, row_to_pair,
 )
 from src.execution import execution_outcome, find_database, run_read_only_query
 
@@ -149,6 +149,10 @@ def main():
         "--execution-timeout", type=float, default=None,
         help="Seconds per query; defaults to 5 for Spider and 30 for BIRD",
     )
+    parser.add_argument(
+        "--schema-constrained", action="store_true",
+        help="only let the model write table and column names that exist (src.constrained)",
+    )
     args = parser.parse_args()
     if args.execution_timeout is None:
         args.execution_timeout = EXECUTION_TIMEOUTS[args.benchmark]
@@ -178,6 +182,14 @@ def main():
         for parameter in model.parameters()
     )
 
+    checkers = {}
+    if args.schema_constrained:
+        from src.constrained import SchemaChecker
+        from src.sql_repair import Schema
+        records = load_schema_records(TABLES_PATHS[args.benchmark])
+        checkers = {db: SchemaChecker(Schema.from_record(records[db])) for db in set(data["db_id"])}
+    interventions = 0
+
     predictions, references = [], []
     durations = []
     batch_size = max(1, args.batch_size)
@@ -195,11 +207,21 @@ def main():
         elif device.type == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
+        processors = None
+        if checkers:
+            from transformers import LogitsProcessorList
+            from src.constrained import SchemaConstraintProcessor
+            constraint = SchemaConstraintProcessor(
+                tokenizer, [checkers[row["db_id"]] for row in rows], encoded["input_ids"].shape[1])
+            processors = LogitsProcessorList([constraint])
         with torch.no_grad():
             generated = model.generate(
                 **encoded, max_new_tokens=args.max_new_tokens, do_sample=False,
                 pad_token_id=tokenizer.pad_token_id, eos_token_id=tokenizer.eos_token_id,
+                logits_processor=processors,
             )
+        if checkers:
+            interventions += constraint.interventions
         if device.type == "mps":
             torch.mps.synchronize()
         elif device.type == "cuda":
@@ -227,6 +249,8 @@ def main():
         "max_input_length": args.max_input_length,
         "max_new_tokens": args.max_new_tokens,
         "schema_format": args.schema_format,
+        "schema_constrained": args.schema_constrained,
+        "constraint_interventions": interventions if args.schema_constrained else None,
         "mean_generation_seconds_per_example": sum(durations) / max(1, len(durations)),
         "schema_file_loaded": bool(schemas),
         **metrics,
