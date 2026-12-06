@@ -72,7 +72,8 @@ def main():
         prompts.append(TokensPrompt(prompt_token_ids=ids))
     options = dict(model=args.model, dtype=args.dtype, max_model_len=args.max_model_len,
                    gpu_memory_utilization=args.gpu_memory_utilization, enable_prefix_caching=True,
-                   generation_config="vllm", tensor_parallel_size=args.tensor_parallel_size)
+                   generation_config="vllm", tensor_parallel_size=args.tensor_parallel_size,
+                   max_num_seqs=128)  # Qwen3.5 linear-attention cache limits concurrent sequences
     try:
         llm = LLM(**options, language_model_only=True)
     except TypeError:
