@@ -246,9 +246,11 @@ def cmd_vote(args):
 
     with open(args.candidates, encoding="utf-8") as f:
         items = [json.loads(line) for line in f]
-    rows = list(load_benchmark("bird")[args.split])[:len(items)]
+    split_rows = load_benchmark("bird")[args.split]
+    # Look rows up by each item's index, so a shard of a candidates file works too.
+    rows = [split_rows[item["index"]] for item in items]
     if [r["question"] for r in rows] != [i["question"] for i in items]:
-        raise SystemExit("candidate file does not match the BIRD dev order")
+        raise SystemExit("candidate file does not match the BIRD question order")
     records = load_schema_records(TABLES_PATHS["bird"])
     database_dir = args.database_dir or DATABASE_DIRS["bird"]
     databases = {db: find_database(database_dir, db) for db in {r["db_id"] for r in rows}}
