@@ -41,8 +41,8 @@ def first_line(text: str) -> str:
     return text.strip().split("\n")[0]
 
 
-def build_prompts(schema_format: str, limit: int | None):
-    rows = list(load_benchmark("bird")["validation"])
+def build_prompts(schema_format: str, limit: int | None, split: str = "validation"):
+    rows = list(load_benchmark("bird")[split])
     if limit:
         rows = rows[:limit]
     schemas = load_schema_map(TABLES_PATHS["bird"], schema_format)
@@ -128,7 +128,7 @@ def generate_vllm(args, prompts):
 
 
 def cmd_generate(args):
-    rows, prompts = build_prompts(args.schema_format, args.limit)
+    rows, prompts = build_prompts(args.schema_format, args.limit, args.split)
     backend = generate_vllm if args.backend == "vllm" else generate_hf
     outputs, seconds = backend(args, prompts)
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
@@ -138,7 +138,7 @@ def cmd_generate(args):
                                 "candidates": candidates, "generation_seconds": secs}) + "\n")
     settings = {k: getattr(args, k) for k in
                 ("model", "backend", "num_candidates", "temperature", "top_p", "max_new_tokens",
-                 "max_input_length", "schema_format", "seed")}
+                 "max_input_length", "schema_format", "seed", "split")}
     with open(args.output + ".meta.json", "w", encoding="utf-8") as f:
         json.dump({**settings, "questions": len(rows),
                    "mean_generation_seconds_per_question": sum(seconds) / len(seconds)}, f, indent=2)
@@ -218,7 +218,26 @@ def vote_one(job):
         "candidates_repaired": repairs,
         "oracle": gold is not None and gold in groups,
         "greedy_correct": gold is not None and signatures.get(0) == gold,
+        # One entry per result group, for verifier training and analysis.
+        "groups": [
+            {"sql": final_sql[members[0]], "members": members, "votes": len(members),
+             "num_rows": len(group_rows[signature]), "preview": _preview(group_rows[signature]),
+             "empty": _empty(group_rows[signature]),
+             "correct": gold is not None and signature == gold}
+            for signature, members in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[1][0]))
+        ],
     }
+
+
+def _cell(value) -> str:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    text = str(value)
+    return text if len(text) <= 40 else text[:40] + "..."
+
+
+def _preview(rows, limit: int = 5) -> list[list[str]]:
+    return [[_cell(v) for v in row] for row in rows[:limit]]
 
 
 def cmd_vote(args):
@@ -227,11 +246,12 @@ def cmd_vote(args):
 
     with open(args.candidates, encoding="utf-8") as f:
         items = [json.loads(line) for line in f]
-    rows = list(load_benchmark("bird")["validation"])[:len(items)]
+    rows = list(load_benchmark("bird")[args.split])[:len(items)]
     if [r["question"] for r in rows] != [i["question"] for i in items]:
         raise SystemExit("candidate file does not match the BIRD dev order")
     records = load_schema_records(TABLES_PATHS["bird"])
-    databases = {db: find_database(DATABASE_DIRS["bird"], db) for db in {r["db_id"] for r in rows}}
+    database_dir = args.database_dir or DATABASE_DIRS["bird"]
+    databases = {db: find_database(database_dir, db) for db in {r["db_id"] for r in rows}}
     timeout = EXECUTION_TIMEOUTS["bird"]
     jobs = [(item["candidates"][:args.num_candidates], records[row["db_id"]], databases[row["db_id"]],
              row["query"], timeout, not args.no_repair, not args.no_nonempty)
@@ -285,6 +305,7 @@ def main():
     gen.add_argument("--gpu-memory-utilization", type=float, default=0.85)
     gen.add_argument("--seed", type=int, default=42)
     gen.add_argument("--limit", type=int, default=None)
+    gen.add_argument("--split", choices=("train", "validation"), default="validation")
     gen.set_defaults(func=cmd_generate)
 
     vote = sub.add_parser("vote")
@@ -295,6 +316,8 @@ def main():
     vote.add_argument("--no-repair", action="store_true")
     vote.add_argument("--no-nonempty", action="store_true")
     vote.add_argument("--workers", type=int, default=8)
+    vote.add_argument("--split", choices=("train", "validation"), default="validation")
+    vote.add_argument("--database-dir", default=None, help="defaults to the BIRD dev databases")
     vote.set_defaults(func=cmd_vote)
 
     args = parser.parse_args()
