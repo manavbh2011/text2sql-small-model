@@ -54,6 +54,11 @@ def cmd_data(args):
     for row, example in zip(rows, vote["examples"]):
         if example.get("execution_status") == "reference_error" or not example.get("groups"):
             continue
+        # Only questions where candidates disagree: that is the only case the verifier scores, and
+        # it keeps the yes-rate close to dev's (26% vs 21%; over all train groups it is 40% vs 26%,
+        # because the generator was trained on these questions).
+        if len(example["groups"]) < 2 and not args.all_questions:
+            continue
         for group in example["groups"][:args.max_groups]:
             item = {"prompt": verifier_prompt(row, schemas, args.schema_format, group),
                     "label": bool(group["correct"]), "db_id": row["db_id"]}
@@ -245,6 +250,7 @@ def main():
     d.add_argument("--output", required=True, help="prefix for .train.jsonl and .heldout.jsonl")
     d.add_argument("--schema-format", default="values")
     d.add_argument("--max-groups", type=int, default=4)
+    d.add_argument("--all-questions", action="store_true", help="also use questions with one result group")
     d.set_defaults(func=cmd_data)
 
     t = sub.add_parser("train")
